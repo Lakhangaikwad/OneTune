@@ -70,3 +70,9 @@ export interface DeviceMeter {
   level: number
   masterLevel: number
 }
+
+export interface SourceMeter {
+  min: number
+  max: number
+  level: number
+}

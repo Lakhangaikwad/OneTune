@@ -1,9 +1,10 @@
 {
   "name": "onetune",
   "productName": "OneTune",
-  "version": "0.0.1",
+  "version": "1.0.0",
   "private": true,
   "main": "./out/main/index.js",
+  "author":"lakhangaikwad@gmail.com",
   "scripts": {
     "dev": "electron-vite dev",
     "test": "vitest run",
@@ -22,6 +23,7 @@
     "productName": "OneTune",
     "publish": null,
     "win": {
+      "icon": "icons/icon.ico",
       "target": "nsis"
     }
   },

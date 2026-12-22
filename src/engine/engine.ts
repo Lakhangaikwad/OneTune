@@ -5,7 +5,8 @@ import type {
   DeviceMeter,
   DeviceSettings,
   EngineStatus,
-  LatencyRecord
+  LatencyRecord,
+  SourceMeter
 } from '../shared/types'
 import { createCalibrationChirp, findCorrelationPeak } from './correlation'
 import {
@@ -27,6 +28,8 @@ import { estimateDriftCorrectionMs } from './sync'
 interface AudioSinkChain {
   context: AudioContext
   source: MediaStreamAudioSourceNode
+  sourceAnalyser: AnalyserNode
+  sourceSilentGain: GainNode
   sourceGain: GainNode
   modeGains: [GainNode, GainNode, GainNode, GainNode]
   bassFilter: BiquadFilterNode
@@ -406,6 +409,8 @@ export class WebAudioEngine implements AudioEngine {
       await context.setSinkId(deviceId)
       await context.resume()
       const source = context.createMediaStreamSource(this.stream)
+      const sourceAnalyser = context.createAnalyser()
+      const sourceSilentGain = context.createGain()
       const sourceGain = context.createGain()
       const modeSplitter = context.createChannelSplitter(2)
       const modeGains: [GainNode, GainNode, GainNode, GainNode] = [
@@ -462,6 +467,8 @@ export class WebAudioEngine implements AudioEngine {
       const preference = this.deviceSettings.get(deviceId)
 
       sourceGain.gain.value = 1
+      sourceAnalyser.fftSize = 1024
+      sourceSilentGain.gain.value = 0
       delay.delayTime.value =
         this.effectiveDelay(deviceId, preference?.delayMs ?? 0)
       toneGain.gain.value = 0
@@ -472,6 +479,9 @@ export class WebAudioEngine implements AudioEngine {
       masterAnalyser.fftSize = 1024
 
       source.connect(sourceGain)
+      source.connect(sourceAnalyser)
+      sourceAnalyser.connect(sourceSilentGain)
+      sourceSilentGain.connect(context.destination)
       sourceGain.connect(modeSplitter)
       modeSplitter.connect(modeGains[0], 0)
       modeGains[0].connect(modeMerger, 0, 0)
@@ -517,6 +527,8 @@ export class WebAudioEngine implements AudioEngine {
       const chain: AudioSinkChain = {
         context,
         source,
+        sourceAnalyser,
+        sourceSilentGain,
         sourceGain,
         modeGains,
         bassFilter,
@@ -976,7 +988,25 @@ export class WebAudioEngine implements AudioEngine {
   private startMetering(): void {
     this.meterTimer = window.setInterval(() => {
       const meters: DeviceMeter[] = []
+      let sourceMeter: SourceMeter | null = null
       for (const [deviceId, chain] of this.chains) {
+        if (!sourceMeter) {
+          const sourceSamples = new Float32Array(chain.sourceAnalyser.fftSize)
+          chain.sourceAnalyser.getFloatTimeDomainData(sourceSamples)
+          const sourceMin = sourceSamples.reduce(
+            (value, sample) => Math.min(value, sample),
+            1
+          )
+          const sourceMax = sourceSamples.reduce(
+            (value, sample) => Math.max(value, sample),
+            -1
+          )
+          sourceMeter = {
+            min: sourceMin,
+            max: sourceMax,
+            level: Math.max(Math.abs(sourceMin), Math.abs(sourceMax))
+          }
+        }
         const samples = new Float32Array(chain.deviceAnalyser.fftSize)
         chain.deviceAnalyser.getFloatTimeDomainData(samples)
         const min = samples.reduce((value, sample) => Math.min(value, sample), 1)
@@ -995,7 +1025,7 @@ export class WebAudioEngine implements AudioEngine {
           masterLevel
         })
       }
-      this.sendMessage({ type: 'meters', meters })
+      this.sendMessage({ type: 'meters', meters, sourceMeter })
     }, 33)
   }
 

@@ -177,6 +177,12 @@ Known limits: Bluetooth cannot be sped up, only other devices delayed. The numbe
 - 2026-12-22: User reports calibration succeeded and outputs are in sync, accepting Phase 2. Mixer-console redesign remains a separate follow-up.
 - 2026-12-22: Phase 3 adds per-device bass/treble, a persistent 10-band EQ with presets and bypass, sound modes, balance, a keyboard-accessible HRTF surround-pad prototype, and an optional compressor limiter. Legacy device settings migrate to neutral sound defaults. Typecheck, lint, 21 tests, production/installer build, dev startup, and renderer UI smoke test passed.
 - 2026-12-22: User reports Phase 3 sound controls work as expected. Fixed the surround-pad crosshair so the horizontal and vertical lines stay inside the pad; verified its rendered appearance. Phase 3 accepted. Mixer-console redesign remains a separate follow-up.
+- 2026-12-22: Implemented the requested mixer-console UI: compact source/status header, master volume at the top, source strip left, up to four output strips without horizontal scrolling at 1000 x 650, master strip right, colored route switches, per-strip controls, and a shared delay timeline. Added a silent capture-analyser tap for the source waveform and bundled Archivo under OFL. Visual validation confirmed the 4-output layout fits the default viewport; typecheck, lint, 21 tests, and installer build pass. Manual Electron audio/interaction retest remains pending.
+- 2026-12-22: Applied a renderer-only console refinement: flat strips and sentence-case labels, dB-ticked horizontal faders, wheel/keyboard rotary control, visible EQ, hidden surround pad, and remove/restore output controls. The level meter now sits below each waveform with a more sensitive dB scale and rising green/amber/red thresholds; waveform amplitude is visually amplified only. No engine or IPC code was changed.
+- 2026-12-22: Added Day, Night, and Moderate renderer themes; moved the source monitor into the header; moved mute beside the route switch and remove beside the device name; added Bluetooth, cast, headphone, and display icons; and moved delay alignment into a header-opened modal. Master bass, treble, and EQ now compose additively with each output's settings, clamped to ±12 dB while preserving saved per-output values. This uses the existing apply-settings path; no engine or IPC code changed.
+- 2026-12-22: Brightened the Night palette, softened control and dialog corners, and added a visible accent fill to the volume faders based on their current dB position. Renderer-only.
+- 2026-12-22: Removed the volume thumb's white border and full-slider outline; keyboard focus is indicated by a small channel-accent ring at the thumb. Narrowed console-strip scrollbars and renamed the start/stop labels and running status to refer to the engine. Start/stop behavior is unchanged.
+- 2026-12-22: Used the supplied light/dark app-icon assets for the renderer brand mark; configured `icons/icon.ico` as the Windows build and visible BrowserWindow icon; and added it as the renderer favicon. The remaining inline SVGs represent individual controls and device types not present in the app-icon set.
 
 ## 12. Sound features
 
@@ -215,23 +221,29 @@ A small square with a draggable puck: horizontal is left/right, vertical is fron
 
 ## 13. UI design
 
-Style: a small piece of studio hardware. Flat surfaces, thin dividers, no card grid.
+Style: a flat studio console with Day, Night, and Moderate themes. Use softly rounded 7-12 px corners on controls and the alignment panel, thin strip dividers and spacing, no floating cards, gradients, or shadows.
 
-Layout: header (name, source, start/stop), one horizontal lane per device, master lane at the bottom. Each lane shows name, waveform, volume, mute, and delay on a shared time scale. Expanding a lane shows bass, treble, EQ, sound mode, and surround pad.
+Layout: compact header with name, source monitor, master volume, theme, and start/stop. Put one strip per output device followed by Master; fit four output strips without horizontal scrolling at the default 1000 x 650 window size. Put the source waveform and level monitor in the header, not in a separate strip. Each output strip shows its name and remove action, route switch with mute beside it, device-type icon, waveform with level meter below, bass/treble knobs, horizontal dB fader, sound mode, always-visible EQ controls, test tone, and limiter. Keep the surround pad hidden. Removing a strip also unroutes it; the compact Add output control restores hidden strips without selecting them. Put output alignment behind a top button in a modal panel. Master has its own bass, treble, and EQ controls; these add to each output's settings and clamp to the existing ±12 dB range without overwriting per-output tuning. Keep sync calibration compact.
 
 | Token | Value |
 |---|---|
-| Window background | `#D9DDE0` |
-| Lane surface | `#EEF0F1` |
-| Text | `#1C2329` |
-| Dark mode background | `#22272B` |
-| Device colors | `#2456C9`, `#C8372D`, `#D98E04`, `#1F7A55` |
+| Night background | `#252D31` |
+| Moderate background | `#303638` |
+| Day background | `#F0F1EC` |
+| Strip surface | transparent, separated with `#566368` rules |
+| Raised surface | `#354045` |
+| Text | `#F0F3F0` |
+| Muted text | `#C0C9CA` |
+| Device colors | `#75D7BC`, `#F2C46E`, `#B1AEF2`, `#F18D84` |
 
-- Each device keeps its color on its edge strip, delay handle, and waveform.
-- Font: Archivo, bundled locally, with tabular numbers.
-- Sentence case. No gradients, glass blur, neon glow, or emoji icons.
-- Custom sliders with tick marks. Animate only waveforms and user actions.
-- Design empty and error states. Keep keyboard focus visible.
+- Each device keeps its color on its edge rule, dB fader, delay handle, and waveform. Level meters use green, amber, and red thresholds as level rises.
+- Font: Archivo, bundled locally under its SIL Open Font License, with tabular numbers.
+- Sentence case labels at a minimum 13 px. No gradients, glass blur, neon glow, shadows, or emoji icons. Use the supplied light/dark app-icon assets for the brand mark and Windows executable; retain inline SVGs for individual control and device glyphs not supplied as separate assets.
+- Fader labels use a -60 to 0 dB scale; rotary controls support pointer, keyboard, and scroll wheel. Show each control's current value.
+- The volume fader track highlights the current dB position with a visible accent fill.
+- Meter and waveform sensitivity adjustments are visual only. Do not describe the level meter as beat detection.
+- Use restrained transitions for route switches and controls. Animate waveforms and user actions only.
+- Design empty and error states. Keep keyboard focus visible; indicate volume-fader focus with a small channel-accent marker at the thumb, not an outline around the whole slider. Keep strip scrollbars narrow.
 
 ## References (ideas only)
 - https://github.com/maayaranai/double-headphones

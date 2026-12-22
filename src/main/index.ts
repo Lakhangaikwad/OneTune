@@ -32,6 +32,7 @@ function createUiWindow(): void {
     minWidth: 800,
     minHeight: 520,
     title: 'OneTune',
+    icon: join(__dirname, '../../icons/icon.ico'),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
