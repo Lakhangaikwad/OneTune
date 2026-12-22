@@ -1,0 +1,89 @@
+:root {
+  color: #1c2329;
+  background: #d9dde0;
+  font-family: Segoe UI, sans-serif;
+  font-size: 14px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 800px;
+  min-height: 520px;
+}
+
+main {
+  min-height: 100vh;
+  padding: 24px;
+}
+
+header,
+.section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+h1,
+h2,
+p {
+  margin-top: 0;
+}
+
+header {
+  border-bottom: 1px solid #aeb6bb;
+  margin-bottom: 18px;
+  padding-bottom: 12px;
+}
+
+section {
+  background: #eef0f1;
+  border: 1px solid #c1c7ca;
+  margin-bottom: 12px;
+  padding: 14px;
+}
+
+button,
+input {
+  font: inherit;
+}
+
+button {
+  min-width: 84px;
+  padding: 8px 12px;
+}
+
+.device-row {
+  align-items: center;
+  border-top: 1px solid #cbd0d2;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: 24px minmax(180px, 1fr) minmax(280px, 420px);
+  min-height: 56px;
+}
+
+.device-row:first-of-type {
+  border-top: 0;
+}
+
+.device-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.delay-control {
+  align-items: center;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: 44px 1fr 56px;
+}
+
+.latency-row {
+  font-family: Consolas, monospace;
+  font-size: 12px;
+}
