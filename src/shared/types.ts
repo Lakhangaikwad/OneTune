@@ -4,6 +4,16 @@ export interface AudioDevice {
   kind: 'audioinput' | 'audiooutput'
 }
 
+export type SoundMode =
+  | 'normal'
+  | 'left-only'
+  | 'right-only'
+  | 'mono'
+  | 'swap'
+  | 'wide'
+
+export type EqPreset = 'flat' | 'bass-boost' | 'vocal' | 'bright' | 'warm' | 'custom'
+
 export interface EngineStatus {
   running: boolean
   busy: boolean
@@ -22,6 +32,16 @@ export interface DeviceSettings {
   volume: number
   muted: boolean
   delayMs: number
+  bassDb: number
+  trebleDb: number
+  eqEnabled: boolean
+  eqBands: number[]
+  eqPreset: EqPreset
+  soundMode: SoundMode
+  balance: number
+  surroundX: number
+  surroundY: number
+  limiterEnabled: boolean
 }
 
 export interface AppSettings {

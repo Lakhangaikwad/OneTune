@@ -16,17 +16,38 @@ import {
 } from './deviceFilter'
 import { millisecondsToSeconds, rampParameter } from './delay'
 import { MicrophoneRecorder } from './microphoneRecorder'
+import {
+  EQ_BAND_FREQUENCIES,
+  getBalanceGains,
+  getSoundModeMatrix,
+  getSurroundMix
+} from './soundControls'
 import { estimateDriftCorrectionMs } from './sync'
 
 interface AudioSinkChain {
   context: AudioContext
   source: MediaStreamAudioSourceNode
   sourceGain: GainNode
+  modeGains: [GainNode, GainNode, GainNode, GainNode]
+  bassFilter: BiquadFilterNode
+  trebleFilter: BiquadFilterNode
+  eqFilters: BiquadFilterNode[]
+  spatialLeft: PannerNode
+  spatialRight: PannerNode
+  spatialDryGain: GainNode
+  spatialWetGain: GainNode
+  spatialOutput: GainNode
+  balanceGains: [GainNode, GainNode]
+  balanceMerger: ChannelMergerNode
   delay: DelayNode
   toneGain: GainNode
   deviceGain: GainNode
-  deviceAnalyser: AnalyserNode
   masterGain: GainNode
+  limiter: DynamicsCompressorNode
+  limiterWetGain: GainNode
+  limiterDryGain: GainNode
+  limiterOutput: GainNode
+  deviceAnalyser: AnalyserNode
   masterAnalyser: AnalyserNode
 }
 
@@ -230,6 +251,7 @@ export class WebAudioEngine implements AudioEngine {
         this.masterVolume,
         chain.context.currentTime
       )
+      this.applySoundSettings(chain, preference)
     }
   }
 
@@ -385,11 +407,57 @@ export class WebAudioEngine implements AudioEngine {
       await context.resume()
       const source = context.createMediaStreamSource(this.stream)
       const sourceGain = context.createGain()
+      const modeSplitter = context.createChannelSplitter(2)
+      const modeGains: [GainNode, GainNode, GainNode, GainNode] = [
+        context.createGain(),
+        context.createGain(),
+        context.createGain(),
+        context.createGain()
+      ]
+      const modeMerger = context.createChannelMerger(2)
+      const bassFilter = context.createBiquadFilter()
+      bassFilter.type = 'lowshelf'
+      bassFilter.frequency.value = 150
+      const trebleFilter = context.createBiquadFilter()
+      trebleFilter.type = 'highshelf'
+      trebleFilter.frequency.value = 4000
+      const eqFilters = EQ_BAND_FREQUENCIES.map((frequency) => {
+        const filter = context.createBiquadFilter()
+        filter.type = 'peaking'
+        filter.frequency.value = frequency
+        filter.Q.value = 1.4
+        return filter
+      })
+      const spatialSplitter = context.createChannelSplitter(2)
+      const spatialLeft = context.createPanner()
+      const spatialRight = context.createPanner()
+      spatialLeft.panningModel = 'HRTF'
+      spatialRight.panningModel = 'HRTF'
+      spatialLeft.rolloffFactor = 0
+      spatialRight.rolloffFactor = 0
+      const spatialDryGain = context.createGain()
+      const spatialWetGain = context.createGain()
+      const spatialOutput = context.createGain()
+      const balanceSplitter = context.createChannelSplitter(2)
+      const balanceGains: [GainNode, GainNode] = [
+        context.createGain(),
+        context.createGain()
+      ]
+      const balanceMerger = context.createChannelMerger(2)
       const delay = context.createDelay(2)
       const toneGain = context.createGain()
       const deviceGain = context.createGain()
-      const deviceAnalyser = context.createAnalyser()
       const masterGain = context.createGain()
+      const limiter = context.createDynamicsCompressor()
+      limiter.threshold.value = -1
+      limiter.knee.value = 0
+      limiter.ratio.value = 20
+      limiter.attack.value = 0.003
+      limiter.release.value = 0.15
+      const limiterWetGain = context.createGain()
+      const limiterDryGain = context.createGain()
+      const limiterOutput = context.createGain()
+      const deviceAnalyser = context.createAnalyser()
       const masterAnalyser = context.createAnalyser()
       const preference = this.deviceSettings.get(deviceId)
 
@@ -404,25 +472,76 @@ export class WebAudioEngine implements AudioEngine {
       masterAnalyser.fftSize = 1024
 
       source.connect(sourceGain)
-      sourceGain.connect(delay)
+      sourceGain.connect(modeSplitter)
+      modeSplitter.connect(modeGains[0], 0)
+      modeGains[0].connect(modeMerger, 0, 0)
+      modeSplitter.connect(modeGains[1], 0)
+      modeGains[1].connect(modeMerger, 0, 1)
+      modeSplitter.connect(modeGains[2], 1)
+      modeGains[2].connect(modeMerger, 0, 0)
+      modeSplitter.connect(modeGains[3], 1)
+      modeGains[3].connect(modeMerger, 0, 1)
+      modeMerger.connect(bassFilter)
+      bassFilter.connect(trebleFilter)
+      let equalizerOutput: AudioNode = trebleFilter
+      for (const filter of eqFilters) {
+        equalizerOutput.connect(filter)
+        equalizerOutput = filter
+      }
+      equalizerOutput.connect(spatialSplitter)
+      equalizerOutput.connect(spatialDryGain)
+      spatialSplitter.connect(spatialLeft, 0)
+      spatialSplitter.connect(spatialRight, 1)
+      spatialLeft.connect(spatialWetGain)
+      spatialRight.connect(spatialWetGain)
+      spatialDryGain.connect(spatialOutput)
+      spatialWetGain.connect(spatialOutput)
+      spatialOutput.connect(balanceSplitter)
+      balanceSplitter.connect(balanceGains[0], 0)
+      balanceGains[0].connect(balanceMerger, 0, 0)
+      balanceSplitter.connect(balanceGains[1], 1)
+      balanceGains[1].connect(balanceMerger, 0, 1)
+      balanceMerger.connect(delay)
       toneGain.connect(delay)
       delay.connect(deviceGain)
-      deviceGain.connect(deviceAnalyser)
-      deviceAnalyser.connect(masterGain)
-      masterGain.connect(masterAnalyser)
+      deviceGain.connect(masterGain)
+      masterGain.connect(limiter)
+      limiter.connect(limiterWetGain)
+      masterGain.connect(limiterDryGain)
+      limiterWetGain.connect(limiterOutput)
+      limiterDryGain.connect(limiterOutput)
+      limiterOutput.connect(deviceAnalyser)
+      deviceAnalyser.connect(masterAnalyser)
       masterAnalyser.connect(context.destination)
 
-      this.chains.set(deviceId, {
+      const chain: AudioSinkChain = {
         context,
         source,
         sourceGain,
+        modeGains,
+        bassFilter,
+        trebleFilter,
+        eqFilters,
+        spatialLeft,
+        spatialRight,
+        spatialDryGain,
+        spatialWetGain,
+        spatialOutput,
+        balanceGains,
+        balanceMerger,
         delay,
         toneGain,
         deviceGain,
-        deviceAnalyser,
         masterGain,
+        limiter,
+        limiterWetGain,
+        limiterDryGain,
+        limiterOutput,
+        deviceAnalyser,
         masterAnalyser
-      })
+      }
+      this.applySoundSettings(chain, preference)
+      this.chains.set(deviceId, chain)
     } catch (error) {
       try {
         if (context.state !== 'closed') await context.close()
@@ -451,6 +570,42 @@ export class WebAudioEngine implements AudioEngine {
       this.delays.get(deviceId) ?? millisecondsToSeconds(defaultMilliseconds)
     const adjustment = this.driftCorrections.get(deviceId) ?? 0
     return millisecondsToSeconds(baseSeconds * 1000 + adjustment)
+  }
+
+  private applySoundSettings(
+    chain: AudioSinkChain,
+    settings: DeviceSettings | undefined
+  ): void {
+    const now = chain.context.currentTime
+    const matrix = getSoundModeMatrix(settings?.soundMode ?? 'normal')
+    chain.modeGains.forEach((gain, index) => {
+      rampParameter(gain.gain, matrix[index]!, now)
+    })
+    rampParameter(chain.bassFilter.gain, settings?.bassDb ?? 0, now)
+    rampParameter(chain.trebleFilter.gain, settings?.trebleDb ?? 0, now)
+    chain.eqFilters.forEach((filter, index) => {
+      const gain = settings?.eqEnabled === false ? 0 : settings?.eqBands[index] ?? 0
+      rampParameter(filter.gain, gain, now)
+    })
+
+    const surroundX = settings?.surroundX ?? 0
+    const surroundY = settings?.surroundY ?? 0
+    const surroundMix = getSurroundMix(surroundX, surroundY)
+    rampParameter(chain.spatialDryGain.gain, surroundMix.dry, now)
+    rampParameter(chain.spatialWetGain.gain, surroundMix.wet, now)
+    rampParameter(chain.spatialLeft.positionX, -0.5 + surroundX * 1.5, now)
+    rampParameter(chain.spatialLeft.positionY, 0, now)
+    rampParameter(chain.spatialLeft.positionZ, -0.5 + surroundY * 1.5, now)
+    rampParameter(chain.spatialRight.positionX, 0.5 + surroundX * 1.5, now)
+    rampParameter(chain.spatialRight.positionY, 0, now)
+    rampParameter(chain.spatialRight.positionZ, -0.5 + surroundY * 1.5, now)
+
+    const [leftGain, rightGain] = getBalanceGains(settings?.balance ?? 0)
+    rampParameter(chain.balanceGains[0].gain, leftGain, now)
+    rampParameter(chain.balanceGains[1].gain, rightGain, now)
+    const limiterEnabled = settings?.limiterEnabled !== false
+    rampParameter(chain.limiterWetGain.gain, limiterEnabled ? 1 : 0, now)
+    rampParameter(chain.limiterDryGain.gain, limiterEnabled ? 0 : 1, now)
   }
 
   private setVolume(deviceId: string, volume: number): void {

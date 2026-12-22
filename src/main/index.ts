@@ -113,33 +113,56 @@ function ipcMainOnUiCommands(): void {
 }
 
 function validSettings(value: unknown): value is AppSettings {
-  if (typeof value !== 'object' || value === null || !('devices' in value)) {
+  if (!isRecord(value) || !('devices' in value)) {
     return false
   }
   if (
     !Array.isArray(value.devices) ||
-    !('masterVolume' in value) ||
-    typeof value.masterVolume !== 'number' ||
-    !Number.isFinite(value.masterVolume) ||
-    value.masterVolume < 0 ||
-    value.masterVolume > 1
+    !isFiniteInRange(value.masterVolume, 0, 1)
   ) {
     return false
   }
-  return value.devices.every(
-    (device: DeviceSettings) =>
-      typeof device.deviceId === 'string' &&
-      typeof device.label === 'string' &&
-      typeof device.selected === 'boolean' &&
-      typeof device.volume === 'number' &&
-      Number.isFinite(device.volume) &&
-      device.volume >= 0 &&
-      device.volume <= 1 &&
-      typeof device.muted === 'boolean' &&
-      typeof device.delayMs === 'number' &&
-      Number.isFinite(device.delayMs) &&
-      device.delayMs >= 0 &&
-      device.delayMs <= 1000
+  return value.devices.every(validDeviceSettings)
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isFiniteInRange(value: unknown, min: number, max: number): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= min &&
+    value <= max
+  )
+}
+
+function validDeviceSettings(value: unknown): value is DeviceSettings {
+  if (!isRecord(value)) return false
+  const soundModes = ['normal', 'left-only', 'right-only', 'mono', 'swap', 'wide']
+  const eqPresets = ['flat', 'bass-boost', 'vocal', 'bright', 'warm', 'custom']
+  return (
+    typeof value.deviceId === 'string' &&
+    typeof value.label === 'string' &&
+    typeof value.selected === 'boolean' &&
+    isFiniteInRange(value.volume, 0, 1) &&
+    typeof value.muted === 'boolean' &&
+    isFiniteInRange(value.delayMs, 0, 1000) &&
+    isFiniteInRange(value.bassDb, -12, 12) &&
+    isFiniteInRange(value.trebleDb, -12, 12) &&
+    typeof value.eqEnabled === 'boolean' &&
+    Array.isArray(value.eqBands) &&
+    value.eqBands.length === 10 &&
+    value.eqBands.every((gain) => isFiniteInRange(gain, -12, 12)) &&
+    typeof value.eqPreset === 'string' &&
+    eqPresets.includes(value.eqPreset) &&
+    typeof value.soundMode === 'string' &&
+    soundModes.includes(value.soundMode) &&
+    isFiniteInRange(value.balance, -1, 1) &&
+    isFiniteInRange(value.surroundX, -1, 1) &&
+    isFiniteInRange(value.surroundY, -1, 1) &&
+    typeof value.limiterEnabled === 'boolean'
   )
 }
 

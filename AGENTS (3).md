@@ -126,7 +126,7 @@ Do one phase at a time. Stop at the end of each and wait for the user's test res
 - [x] **Phase 0, spike:** medium Electron window that captures CABLE Output and plays to chosen devices with a delay slider each. Log `baseLatency`, `outputLatency`, and context clocks. The user waived the 60-minute soak test for this spike.
 - [x] **Phase 1, MVP:** project structure, F1 to F7, settings, tests.
 - [x] **Phase 2, sync:** calibration, drift correction, reconnect handling.
-- [ ] **Phase 3, sound controls:** S1 to S5, balance, device presets.
+- [x] **Phase 3, sound controls:** S1 to S5, balance, device presets.
 - [ ] **Phase 4, release:** tray, startup, shortcuts, installer.
 - [ ] **Phase 5, mixer:** mixer features.
 
@@ -174,7 +174,9 @@ Known limits: Bluetooth cannot be sped up, only other devices delayed. The numbe
 - 2026-12-22: User's follow-up (isolated test tone clean, shared audio echoed) revealed a persisted `default` sink selection could survive filtering and still reach the engine. UI now starts only currently listed outputs; the engine rejects stale/hidden IDs, and settings reconciliation drops the alias. User later confirmed everything works perfectly, accepting Phase 1.
 - 2026-12-22: User reports all audio is now working perfectly, accepting Phase 1. Console-layout redesign is deferred until Phases 2 and 3 are complete and tested, as requested.
 - 2026-12-22: Phase 2 implementation adds microphone chirp calibration, correlation-based arrival detection, per-output delay adjustment, clock drift correction, and selected-output reconnect handling. Typecheck, lint, 16 unit tests, production build/installer build, and development startup passed.
-- 2026-12-22: User reports calibration succeeded and outputs are in sync, accepting Phase 2. Mixer-console redesign remains deferred until Phase 3 is complete and tested.
+- 2026-12-22: User reports calibration succeeded and outputs are in sync, accepting Phase 2. Mixer-console redesign remains a separate follow-up.
+- 2026-12-22: Phase 3 adds per-device bass/treble, a persistent 10-band EQ with presets and bypass, sound modes, balance, a keyboard-accessible HRTF surround-pad prototype, and an optional compressor limiter. Legacy device settings migrate to neutral sound defaults. Typecheck, lint, 21 tests, production/installer build, dev startup, and renderer UI smoke test passed.
+- 2026-12-22: User reports Phase 3 sound controls work as expected. Fixed the surround-pad crosshair so the horizontal and vertical lines stay inside the pad; verified its rendered appearance. Phase 3 accepted. Mixer-console redesign remains a separate follow-up.
 
 ## 12. Sound features
 

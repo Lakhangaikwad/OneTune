@@ -1,14 +1,27 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent
+} from 'react'
 import type { EngineCommand } from '../shared/ipc'
 import type {
   AppSettings,
   AudioDevice,
   DeviceMeter,
   DeviceSettings,
+  EqPreset,
   EngineStatus,
-  LatencyRecord
+  LatencyRecord,
+  SoundMode
 } from '../shared/types'
-import { reconcileDeviceSettings } from '../engine/deviceSettings'
+import {
+  createDefaultDeviceSettings,
+  reconcileDeviceSettings
+} from '../engine/deviceSettings'
+import { EQ_BAND_FREQUENCIES, EQ_PRESETS } from '../engine/soundControls'
 import './app.css'
 
 const initialStatus: EngineStatus = {
@@ -25,6 +38,102 @@ const initialStatus: EngineStatus = {
 interface WaveSample {
   min: number
   max: number
+}
+
+const EQ_PRESET_NAMES: EqPreset[] = [
+  'flat',
+  'bass-boost',
+  'vocal',
+  'bright',
+  'warm',
+  'custom'
+]
+
+const SOUND_MODES: Array<{ value: SoundMode; label: string }> = [
+  { value: 'normal', label: 'Normal' },
+  { value: 'left-only', label: 'Left side only' },
+  { value: 'right-only', label: 'Right side only' },
+  { value: 'mono', label: 'Mono' },
+  { value: 'swap', label: 'Swap sides' },
+  { value: 'wide', label: 'Wide' }
+]
+
+function isEqPreset(value: string): value is EqPreset {
+  return EQ_PRESET_NAMES.some((preset) => preset === value)
+}
+
+function SurroundPad({
+  x,
+  y,
+  onChange
+}: {
+  x: number
+  y: number
+  onChange: (x: number, y: number) => void
+}) {
+  const padRef = useRef<HTMLDivElement>(null)
+  const dragging = useRef(false)
+
+  function updateFromPointer(event: ReactPointerEvent<HTMLDivElement>): void {
+    const bounds = padRef.current?.getBoundingClientRect()
+    if (!bounds) return
+    onChange(
+      Math.min(1, Math.max(-1, ((event.clientX - bounds.left) / bounds.width) * 2 - 1)),
+      Math.min(1, Math.max(-1, ((event.clientY - bounds.top) / bounds.height) * 2 - 1))
+    )
+  }
+
+  function handleKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>): void {
+    const step = event.shiftKey ? 0.1 : 0.04
+    if (event.key === 'ArrowLeft') onChange(Math.max(-1, x - step), y)
+    else if (event.key === 'ArrowRight') onChange(Math.min(1, x + step), y)
+    else if (event.key === 'ArrowUp') onChange(x, Math.max(-1, y - step))
+    else if (event.key === 'ArrowDown') onChange(x, Math.min(1, y + step))
+    else if (event.key === 'Home') onChange(0, 0)
+    else return
+    event.preventDefault()
+  }
+
+  return (
+    <div
+      ref={padRef}
+      className="surround-pad"
+      aria-label="Virtual surround position"
+      onPointerDown={(event) => {
+        if (event.button !== 0) return
+        dragging.current = true
+        event.currentTarget.setPointerCapture(event.pointerId)
+        updateFromPointer(event)
+      }}
+      onPointerMove={(event) => {
+        if (dragging.current) updateFromPointer(event)
+      }}
+      onPointerUp={() => {
+        dragging.current = false
+      }}
+      onPointerCancel={() => {
+        dragging.current = false
+      }}
+      onDoubleClick={() => onChange(0, 0)}
+    >
+      <span className="surround-axis surround-axis-horizontal" />
+      <span className="surround-axis surround-axis-vertical" />
+      <span className="surround-direction surround-front">Front</span>
+      <span className="surround-direction surround-back">Back</span>
+      <button
+        type="button"
+        className="surround-puck"
+        role="slider"
+        aria-label="Surround position"
+        aria-valuemin={-1}
+        aria-valuemax={1}
+        aria-valuenow={Number(x.toFixed(2))}
+        aria-valuetext={`Left/right ${Math.round(x * 100)}, front/back ${Math.round(y * 100)}`}
+        style={{ left: `${(x + 1) * 50}%`, top: `${(y + 1) * 50}%` }}
+        onKeyDown={handleKeyDown}
+      />
+    </div>
+  )
 }
 
 function Waveform({ samples }: { samples: WaveSample[] }) {
@@ -252,14 +361,7 @@ export function App() {
         ...current,
         devices: [
           ...current.devices,
-          {
-            deviceId: device.deviceId,
-            label: device.label,
-            selected: true,
-            volume: 1,
-            muted: false,
-            delayMs: 0
-          }
+          createDefaultDeviceSettings(device.deviceId, device.label, true)
         ]
       }
     })
@@ -475,6 +577,202 @@ export function App() {
                       <output>{preference?.delayMs ?? 0} ms</output>
                     </label>
                   </div>
+
+                  {preference && (
+                    <details className="sound-controls">
+                      <summary>Sound controls</summary>
+                      <div className="sound-control-grid">
+                        <div className="tone-controls">
+                          <label className="sound-slider">
+                            <span>Bass</span>
+                            <input
+                              type="range"
+                              min="-12"
+                              max="12"
+                              step="1"
+                              value={preference.bassDb}
+                              disabled={!selected}
+                              onChange={(event) =>
+                                updateDevice(device.deviceId, {
+                                  bassDb: Number(event.target.value)
+                                })
+                              }
+                            />
+                            <output>{preference.bassDb} dB</output>
+                          </label>
+                          <label className="sound-slider">
+                            <span>Treble</span>
+                            <input
+                              type="range"
+                              min="-12"
+                              max="12"
+                              step="1"
+                              value={preference.trebleDb}
+                              disabled={!selected}
+                              onChange={(event) =>
+                                updateDevice(device.deviceId, {
+                                  trebleDb: Number(event.target.value)
+                                })
+                              }
+                            />
+                            <output>{preference.trebleDb} dB</output>
+                          </label>
+                          <button
+                            type="button"
+                            className="small-button"
+                            disabled={!selected}
+                            onClick={() =>
+                              updateDevice(device.deviceId, { bassDb: 0, trebleDb: 0 })
+                            }
+                          >
+                            Reset tone
+                          </button>
+                        </div>
+
+                        <div className="equalizer-controls">
+                          <div className="sound-control-heading">
+                            <label>
+                              EQ preset
+                              <select
+                                value={preference.eqPreset}
+                                disabled={!selected}
+                                onChange={(event) => {
+                                  if (!isEqPreset(event.target.value)) return
+                                  if (event.target.value === 'custom') {
+                                    updateDevice(device.deviceId, { eqPreset: 'custom' })
+                                    return
+                                  }
+                                  updateDevice(device.deviceId, {
+                                    eqPreset: event.target.value,
+                                    eqBands: [...EQ_PRESETS[event.target.value]]
+                                  })
+                                }}
+                              >
+                                {EQ_PRESET_NAMES.map((preset) => (
+                                  <option key={preset} value={preset}>
+                                    {preset === 'bass-boost'
+                                      ? 'Bass boost'
+                                      : preset.charAt(0).toUpperCase() + preset.slice(1)}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <label className="inline-toggle">
+                              <input
+                                type="checkbox"
+                                checked={preference.eqEnabled}
+                                disabled={!selected}
+                                onChange={(event) =>
+                                  updateDevice(device.deviceId, {
+                                    eqEnabled: event.target.checked
+                                  })
+                                }
+                              />
+                              EQ enabled
+                            </label>
+                          </div>
+                          <div className="eq-band-grid">
+                            {EQ_BAND_FREQUENCIES.map((frequency, bandIndex) => (
+                              <label className="eq-band" key={frequency}>
+                                <span>{frequency >= 1000 ? `${frequency / 1000}k` : frequency}</span>
+                                <input
+                                  type="range"
+                                  min="-12"
+                                  max="12"
+                                  step="1"
+                                  value={preference.eqBands[bandIndex] ?? 0}
+                                  disabled={!selected || !preference.eqEnabled}
+                                  aria-label={`${frequency} Hz equalizer band`}
+                                  onChange={(event) => {
+                                    const eqBands = [...preference.eqBands]
+                                    eqBands[bandIndex] = Number(event.target.value)
+                                    updateDevice(device.deviceId, {
+                                      eqPreset: 'custom',
+                                      eqBands
+                                    })
+                                  }}
+                                />
+                                <output>{preference.eqBands[bandIndex] ?? 0}</output>
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+
+                        <label className="sound-select">
+                          Sound mode
+                          <select
+                            value={preference.soundMode}
+                            disabled={!selected}
+                            onChange={(event) => {
+                              const mode = SOUND_MODES.find(
+                                (item) => item.value === event.target.value
+                              )
+                              if (mode) updateDevice(device.deviceId, { soundMode: mode.value })
+                            }}
+                          >
+                            {SOUND_MODES.map((mode) => (
+                              <option key={mode.value} value={mode.value}>
+                                {mode.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <label className="sound-slider balance-control">
+                          <span>Balance</span>
+                          <input
+                            type="range"
+                            min="-100"
+                            max="100"
+                            step="1"
+                            value={Math.round(preference.balance * 100)}
+                            disabled={!selected}
+                            onChange={(event) =>
+                              updateDevice(device.deviceId, {
+                                balance: Number(event.target.value) / 100
+                              })
+                            }
+                          />
+                          <output>
+                            {preference.balance < 0
+                              ? `L ${Math.round(-preference.balance * 100)}`
+                              : preference.balance > 0
+                                ? `R ${Math.round(preference.balance * 100)}`
+                                : 'Center'}
+                          </output>
+                        </label>
+
+                        <div className="surround-control">
+                          <div>
+                            <strong>Surround pad</strong>
+                            <small>Drag the puck; double-click or press Home to reset.</small>
+                          </div>
+                          <SurroundPad
+                            x={preference.surroundX}
+                            y={preference.surroundY}
+                            onChange={(surroundX, surroundY) =>
+                              updateDevice(device.deviceId, { surroundX, surroundY })
+                            }
+                          />
+                        </div>
+
+                        <label className="inline-toggle limiter-toggle">
+                          <input
+                            type="checkbox"
+                            checked={preference.limiterEnabled}
+                            disabled={!selected}
+                            onChange={(event) =>
+                              updateDevice(device.deviceId, {
+                                limiterEnabled: event.target.checked
+                              })
+                            }
+                          />
+                          Limiter
+                          <small>Reduces peaks from strong EQ boosts.</small>
+                        </label>
+                      </div>
+                    </details>
+                  )}
                 </article>
               )
             })}
