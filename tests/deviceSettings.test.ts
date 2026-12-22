@@ -44,4 +44,19 @@ describe('device settings matching', () => {
 
     expect(reconcileDeviceSettings([], saved)).toEqual(saved)
   })
+
+  it('discards the special default output alias instead of retaining it', () => {
+    const saved: DeviceSettings[] = [
+      {
+        deviceId: 'default',
+        label: 'Default - Speaker',
+        selected: true,
+        volume: 1,
+        muted: false,
+        delayMs: 0
+      }
+    ]
+
+    expect(reconcileDeviceSettings([], saved)).toEqual([])
+  })
 })

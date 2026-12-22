@@ -4,7 +4,9 @@ export function reconcileDeviceSettings(
   available: AudioDevice[],
   saved: DeviceSettings[]
 ): DeviceSettings[] {
-  const result = saved.map((device) => ({ ...device }))
+  const result = saved
+    .filter((device) => device.deviceId !== 'default')
+    .map((device) => ({ ...device }))
   const claimed = new Set<string>()
 
   for (const device of available) {

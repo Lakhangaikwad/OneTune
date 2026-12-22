@@ -177,6 +177,17 @@ export class WebAudioEngine implements AudioEngine {
       if (outputIds.length === 0) {
         throw new Error('Select at least one playback output.')
       }
+      const availableOutputIds = new Set(
+        filterOutputDevices(this.allDevices).map((device) => device.deviceId)
+      )
+      const invalidOutputIds = outputIds.filter(
+        (deviceId) => !availableOutputIds.has(deviceId)
+      )
+      if (invalidOutputIds.length > 0) {
+        throw new Error(
+          'A selected output is no longer available or cannot be used for playback. Refresh the device list and select an available output.'
+        )
+      }
 
       this.stream = await navigator.mediaDevices.getUserMedia({
         audio: {

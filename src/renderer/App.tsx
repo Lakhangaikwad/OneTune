@@ -236,8 +236,9 @@ export function App() {
     send({ type: 'set-mute', deviceId, muted })
   }
 
+  const availableOutputIds = new Set(outputs.map((device) => device.deviceId))
   const selectedIds = settings.devices
-    .filter((device) => device.selected)
+    .filter((device) => device.selected && availableOutputIds.has(device.deviceId))
     .map((device) => device.deviceId)
   const masterLevel = Object.values(meters).reduce(
     (level, meter) => Math.max(level, meter.masterLevel),
