@@ -123,7 +123,7 @@ Settings persist between launches. Match devices by id, then by label if the id 
 
 Do one phase at a time. Stop at the end of each and wait for the user's test results.
 
-- [ ] **Phase 0, spike:** minimal Electron window that captures CABLE Output and plays to chosen devices with a delay slider each. Log `baseLatency`, `outputLatency`, and context clock differences for 60 minutes.
+- [x] **Phase 0, spike:** medium Electron window that captures CABLE Output and plays to chosen devices with a delay slider each. Log `baseLatency`, `outputLatency`, and context clocks. The user waived the 60-minute soak test for this spike.
 - [ ] **Phase 1, MVP:** project structure, F1 to F7, settings, tests.
 - [ ] **Phase 2, sync:** calibration, drift correction, reconnect handling.
 - [ ] **Phase 3, sound controls:** S1 to S5, balance, device presets.
@@ -167,7 +167,8 @@ Known limits: Bluetooth cannot be sped up, only other devices delayed. The numbe
 
 ## 11. Decisions and notes
 - 2026-12-22: Phase 0 implementation started using this file as the sole source of truth. The visible window is medium-sized, approximately 1000 x 650 pixels. Exact dependency versions are pinned in package.json.
-- 2026-12-22: Phase 0 code and installer build completed. The app launched in development mode and the renderer returned HTTP 200. Manual VB-CABLE, audio-routing, latency, and 60-minute testing remains pending.
+- 2026-12-22: Phase 0 code and installer build completed. The app launched in development mode and the renderer returned HTTP 200.
+- 2026-12-22: User reports no errors while testing headphones and a speaker. Reported `baseLatency` was 10 ms and `outputLatency` was 41-44 ms; clock readings advanced normally during the reported sample. The user waived the 60-minute soak test. These measurements do not establish acoustic synchronization, and separately created context clocks are not directly comparable.
 - (agent: add dated entries here, including spike results)
 
 ## 12. Sound features
