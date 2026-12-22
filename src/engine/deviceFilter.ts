@@ -13,6 +13,7 @@ export function filterOutputDevices(devices: AudioDevice[]): AudioDevice[] {
   return devices.filter(
     (device) =>
       device.kind === 'audiooutput' &&
+      device.deviceId !== 'default' &&
       !isCableDevice(device) &&
       !isHandsFreeDevice(device)
   )
@@ -32,7 +33,14 @@ export function cableInputLooksDefault(devices: AudioDevice[]): boolean {
   return devices.some(
     (device) =>
       device.kind === 'audiooutput' &&
-      (/cable input/i.test(device.label) ||
-        (/default/i.test(device.label) && /cable input/i.test(device.label)))
+      device.deviceId === 'default' &&
+      /cable input/i.test(device.label)
+  )
+}
+
+export function hasCableInput(devices: AudioDevice[]): boolean {
+  return devices.some(
+    (device) =>
+      device.kind === 'audiooutput' && /cable input/i.test(device.label)
   )
 }

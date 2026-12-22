@@ -281,7 +281,13 @@ export function App() {
         </div>
         <div>
           <span className="source-label">Windows default</span>
-          <strong>{status.defaultOutputLooksCorrect ? 'CABLE Input detected' : 'Check CABLE Input setup'}</strong>
+          <strong>
+            {status.defaultOutputLooksCorrect
+              ? 'CABLE Input is default'
+              : status.cableInputFound
+                ? 'CABLE Input found, but not default'
+                : 'CABLE Input not detected'}
+          </strong>
         </div>
         <button type="button" className="quiet-button" onClick={() => send({ type: 'refresh-devices' })}>
           Refresh devices

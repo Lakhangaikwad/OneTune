@@ -59,10 +59,15 @@ function createEngineWindow(): void {
 }
 
 function isOwnAppUrl(url: string): boolean {
-  return (
-    url.startsWith('file://') ||
-    (isDev && url.startsWith('http://localhost:5173/'))
-  )
+  if (url.startsWith('file://')) return true
+  const rendererUrl = process.env.ELECTRON_RENDERER_URL
+  if (!isDev || !rendererUrl) return false
+
+  try {
+    return new URL(url).origin === new URL(rendererUrl).origin
+  } catch {
+    return false
+  }
 }
 
 app.whenReady().then(() => {

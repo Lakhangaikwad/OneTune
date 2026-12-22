@@ -10,7 +10,8 @@ import type {
 import {
   cableInputLooksDefault,
   filterOutputDevices,
-  findCableOutput
+  findCableOutput,
+  hasCableInput
 } from './deviceFilter'
 import { millisecondsToSeconds, rampParameter } from './delay'
 
@@ -87,8 +88,9 @@ export class WebAudioEngine implements AudioEngine {
       const cableOutput = findCableOutput(this.allDevices)
       this.status.captureId = cableOutput?.deviceId ?? null
       this.status.cableOutputFound = cableOutput !== null
-      this.status.cableInputFound = cableInputLooksDefault(this.allDevices)
-      this.status.defaultOutputLooksCorrect = this.status.cableInputFound
+      this.status.cableInputFound = hasCableInput(this.allDevices)
+      this.status.defaultOutputLooksCorrect =
+        cableInputLooksDefault(this.allDevices)
 
       this.sendMessage({
         type: 'devices',
