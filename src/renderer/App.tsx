@@ -82,6 +82,9 @@ function defaultSettings(): AppSettings {
 
 export function App() {
   const [outputs, setOutputs] = useState<AudioDevice[]>([])
+  const [microphones, setMicrophones] = useState<AudioDevice[]>([])
+  const [microphoneId, setMicrophoneId] = useState('')
+  const [calibrationStatus, setCalibrationStatus] = useState('')
   const outputsRef = useRef<AudioDevice[]>([])
   const [settings, setSettings] = useState<AppSettings>(defaultSettings)
   const [settingsLoaded, setSettingsLoaded] = useState(false)
@@ -107,8 +110,20 @@ export function App() {
         send({ type: 'refresh-devices' })
       } else if (message.type === 'devices' && 'outputs' in message) {
         const available = message.outputs as AudioDevice[]
+        const availableInputs = ('inputs' in message
+          ? message.inputs
+          : []) as AudioDevice[]
+        const microphoneInputs = availableInputs.filter(
+          (device) => !device.label.toLowerCase().includes('cable')
+        )
         outputsRef.current = available
         setOutputs(available)
+        setMicrophones(microphoneInputs)
+        setMicrophoneId((current) =>
+          microphoneInputs.some((device) => device.deviceId === current)
+            ? current
+            : microphoneInputs[0]?.deviceId ?? ''
+        )
         setSettings((current) => ({
           ...current,
           devices: reconcileDeviceSettings(available, current.devices)
@@ -135,6 +150,35 @@ export function App() {
         })
       } else if (message.type === 'error' && 'error' in message) {
         setLocalError(String(message.error))
+      } else if (
+        message.type === 'calibration-progress' &&
+        'current' in message &&
+        typeof message.current === 'number' &&
+        'total' in message &&
+        typeof message.total === 'number' &&
+        'deviceName' in message &&
+        typeof message.deviceName === 'string'
+      ) {
+        setCalibrationStatus(
+          `Measuring ${message.deviceName} (${message.current} of ${message.total})…`
+        )
+      } else if (message.type === 'calibration-complete' && 'delays' in message) {
+        const result = message.delays as Array<{
+          deviceId: string
+          delayMs: number
+        }>
+        setSettings((current) => ({
+          ...current,
+          devices: current.devices.map((device) => {
+            const calibrated = result.find(
+              (item) => item.deviceId === device.deviceId
+            )
+            return calibrated
+              ? { ...device, delayMs: calibrated.delayMs }
+              : device
+          })
+        }))
+        setCalibrationStatus('Calibration complete. Review the measured delays.')
       }
     })
     window.onetune.sendEngineCommand({ type: 'refresh-devices' })
@@ -293,6 +337,49 @@ export function App() {
         <button type="button" className="quiet-button" onClick={() => send({ type: 'refresh-devices' })}>
           Refresh devices
         </button>
+      </section>
+
+      <section className="calibration-strip">
+        <div>
+          <strong>Sync calibration</strong>
+          <small>Select a microphone; OneTune will play a short chirp through each selected output.</small>
+        </div>
+        <select
+          value={microphoneId}
+          disabled={status.busy || microphones.length === 0}
+          onChange={(event) => setMicrophoneId(event.target.value)}
+          aria-label="Calibration microphone"
+        >
+          {microphones.length === 0 ? (
+            <option value="">No microphone detected</option>
+          ) : (
+            microphones.map((microphone) => (
+              <option key={microphone.deviceId} value={microphone.deviceId}>
+                {microphone.label || 'Unnamed microphone'}
+              </option>
+            ))
+          )}
+        </select>
+        <button
+          type="button"
+          className="quiet-button"
+          disabled={
+            !status.running ||
+            status.busy ||
+            selectedIds.length < 2 ||
+            !microphoneId
+          }
+          onClick={() =>
+            send({
+              type: 'calibrate',
+              deviceIds: selectedIds,
+              microphoneId
+            })
+          }
+        >
+          Calibrate sync
+        </button>
+        {calibrationStatus && <small role="status">{calibrationStatus}</small>}
       </section>
 
       {(status.error || localError) && (

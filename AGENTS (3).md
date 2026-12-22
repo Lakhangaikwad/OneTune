@@ -124,8 +124,8 @@ Settings persist between launches. Match devices by id, then by label if the id 
 Do one phase at a time. Stop at the end of each and wait for the user's test results.
 
 - [x] **Phase 0, spike:** medium Electron window that captures CABLE Output and plays to chosen devices with a delay slider each. Log `baseLatency`, `outputLatency`, and context clocks. The user waived the 60-minute soak test for this spike.
-- [ ] **Phase 1, MVP:** project structure, F1 to F7, settings, tests.
-- [ ] **Phase 2, sync:** calibration, drift correction, reconnect handling.
+- [x] **Phase 1, MVP:** project structure, F1 to F7, settings, tests.
+- [x] **Phase 2, sync:** calibration, drift correction, reconnect handling.
 - [ ] **Phase 3, sound controls:** S1 to S5, balance, device presets.
 - [ ] **Phase 4, release:** tray, startup, shortcuts, installer.
 - [ ] **Phase 5, mixer:** mixer features.
@@ -169,10 +169,12 @@ Known limits: Bluetooth cannot be sped up, only other devices delayed. The numbe
 - 2026-12-22: Phase 0 implementation started using this file as the sole source of truth. The visible window is medium-sized, approximately 1000 x 650 pixels. Exact dependency versions are pinned in package.json.
 - 2026-12-22: Phase 0 code and installer build completed. The app launched in development mode and the renderer returned HTTP 200.
 - 2026-12-22: User reports no errors while testing headphones and a speaker. Reported `baseLatency` was 10 ms and `outputLatency` was 41-44 ms; clock readings advanced normally during the reported sample. The user waived the 60-minute soak test. These measurements do not establish acoustic synchronization, and separately created context clocks are not directly comparable.
-- 2026-12-22: Phase 1 implementation added output-specific speaker-selection permission, serialized start/stop cleanup with visible per-output errors, device/master volume and mute, meters and waveforms, isolated test tones, hot-plug list refresh, and persisted device settings. The native application menu is hidden. Typecheck, lint, tests, installer build, and `npm run dev` startup passed. User testing of the reported restart and two-Bluetooth-output issues, plus the new MVP controls, is pending; Phase 1 remains unchecked until those results arrive.
-- 2026-12-22: User reported echo immediately after starting. Fixed the Windows default-output check to require the enumerated `default` output itself to identify as CABLE Input, and removed the special `default` alias from selectable outputs to prevent duplicating a physical sink. The development permission allowlist now matches electron-vite's active origin, including its alternate-port fallback. Automated checks pass; user must retest before this echo fix is considered verified.
-- 2026-12-22: User reports echo with one physical output while the isolated test tone is clean. Found and fixed a second duplicate-route cause: a persisted `default` sink selection could survive filtering and still reach the engine. UI now starts only currently listed outputs; the engine rejects stale/hidden IDs, and settings reconciliation drops the `default` alias. Hardware retest pending.
-- (agent: add dated entries here, including spike results)
+- 2026-12-22: Phase 1 implementation added output-specific speaker-selection permission, serialized start/stop cleanup with visible per-output errors, device/master volume and mute, meters and waveforms, isolated test tones, hot-plug list refresh, and persisted device settings. The native application menu is hidden. Typecheck, lint, tests, installer build, and `npm run dev` startup passed.
+- 2026-12-22: User reported echo immediately after starting. Fixed the Windows default-output check to require the enumerated `default` output itself to identify as CABLE Input, removed the special `default` alias from selectable outputs, and matched the development permission allowlist to electron-vite's active origin including alternate-port fallback.
+- 2026-12-22: User's follow-up (isolated test tone clean, shared audio echoed) revealed a persisted `default` sink selection could survive filtering and still reach the engine. UI now starts only currently listed outputs; the engine rejects stale/hidden IDs, and settings reconciliation drops the alias. User later confirmed everything works perfectly, accepting Phase 1.
+- 2026-12-22: User reports all audio is now working perfectly, accepting Phase 1. Console-layout redesign is deferred until Phases 2 and 3 are complete and tested, as requested.
+- 2026-12-22: Phase 2 implementation adds microphone chirp calibration, correlation-based arrival detection, per-output delay adjustment, clock drift correction, and selected-output reconnect handling. Typecheck, lint, 16 unit tests, production build/installer build, and development startup passed.
+- 2026-12-22: User reports calibration succeeded and outputs are in sync, accepting Phase 2. Mixer-console redesign remains deferred until Phase 3 is complete and tested.
 
 ## 12. Sound features
 

@@ -141,6 +141,38 @@ h2 {
   padding: 8px 12px;
 }
 
+.calibration-strip {
+  align-items: center;
+  background: #e7eaec;
+  border: 1px solid #c1c7ca;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+}
+
+.calibration-strip > div {
+  display: grid;
+  gap: 3px;
+  margin-right: auto;
+}
+
+.calibration-strip small {
+  color: #606b72;
+  font-size: 11px;
+}
+
+.calibration-strip select {
+  background: #eef0f1;
+  border: 1px solid #aeb6bb;
+  border-radius: 2px;
+  color: #1c2329;
+  max-width: 240px;
+  min-width: 150px;
+  padding: 7px 8px;
+}
+
 .source-strip > div {
   display: grid;
   gap: 3px;

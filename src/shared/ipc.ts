@@ -16,4 +16,5 @@ export type EngineCommand =
   | { type: 'set-mute'; deviceId: string; muted: boolean }
   | { type: 'set-master-volume'; volume: number }
   | { type: 'test-tone'; deviceId: string }
+  | { type: 'calibrate'; deviceIds: string[]; microphoneId: string }
   | { type: 'apply-settings'; settings: AppSettings }

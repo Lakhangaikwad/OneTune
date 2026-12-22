@@ -17,5 +17,15 @@ export default tseslint.config(
     rules: {
       '@typescript-eslint/no-explicit-any': 'error'
     }
+  },
+  {
+    files: ['src/engine/capture-processor.js'],
+    languageOptions: {
+      globals: {
+        AudioWorkletProcessor: 'readonly',
+        currentFrame: 'readonly',
+        registerProcessor: 'readonly'
+      }
+    }
   }
 )

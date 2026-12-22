@@ -7,6 +7,7 @@ import type {
   EngineStatus,
   LatencyRecord
 } from '../shared/types'
+import { createCalibrationChirp, findCorrelationPeak } from './correlation'
 import {
   cableInputLooksDefault,
   filterOutputDevices,
@@ -14,6 +15,8 @@ import {
   hasCableInput
 } from './deviceFilter'
 import { millisecondsToSeconds, rampParameter } from './delay'
+import { MicrophoneRecorder } from './microphoneRecorder'
+import { estimateDriftCorrectionMs } from './sync'
 
 interface AudioSinkChain {
   context: AudioContext
@@ -39,6 +42,7 @@ interface RunningTestTone {
 
 export interface AudioEngine {
   refreshDevices(): Promise<void>
+  handleDeviceChange(): Promise<void>
   handleCommand(command: EngineCommand): void
 }
 
@@ -50,6 +54,8 @@ export class WebAudioEngine implements AudioEngine {
   private delays = new Map<string, number>()
   private allDevices: AudioDevice[] = []
   private masterVolume = 1
+  private driftCorrections = new Map<string, number>()
+  private driftBaselines = new Map<string, number>()
   private status: EngineStatus = {
     running: false,
     busy: false,
@@ -63,6 +69,7 @@ export class WebAudioEngine implements AudioEngine {
   private commandQueue: Promise<void> = Promise.resolve()
   private latencyTimer: number | null = null
   private meterTimer: number | null = null
+  private driftTimer: number | null = null
 
   constructor(
     private readonly sendMessage: (message: unknown) => void
@@ -104,6 +111,67 @@ export class WebAudioEngine implements AudioEngine {
     }
   }
 
+  handleDeviceChange(): Promise<void> {
+    const operation = this.commandQueue.then(() =>
+      this.reconcileDeviceChange()
+    )
+    this.commandQueue = operation.catch((error: unknown) => {
+      this.status.error = this.errorMessage(error)
+      this.sendStatus()
+    })
+    return this.commandQueue
+  }
+
+  private async reconcileDeviceChange(): Promise<void> {
+    const previousSelection = [...this.status.selectedOutputIds]
+    await this.refreshDevices()
+    if (!this.status.running || !this.stream) return
+
+    const availableDevices = filterOutputDevices(this.allDevices)
+    const availableIds = new Set(availableDevices.map((device) => device.deviceId))
+    const selectedIds = previousSelection.map((deviceId) => {
+      if (availableIds.has(deviceId)) return deviceId
+      const oldLabel = this.deviceSettings.get(deviceId)?.label
+      const replacement = availableDevices.find((device) => device.label === oldLabel)
+      return replacement?.deviceId ?? deviceId
+    })
+    const errors: string[] = []
+
+    for (const [deviceId, chain] of [...this.chains]) {
+      if (availableIds.has(deviceId)) continue
+      this.chains.delete(deviceId)
+      this.driftBaselines.delete(deviceId)
+      try {
+        chain.source.disconnect()
+        await chain.context.close()
+      } catch (error) {
+        errors.push(`${this.deviceLabel(deviceId)}: ${this.errorMessage(error)}`)
+      }
+    }
+
+    for (const deviceId of selectedIds) {
+      if (!availableIds.has(deviceId) || this.chains.has(deviceId)) continue
+      try {
+        await this.createOutputChain(deviceId)
+      } catch (error) {
+        errors.push(`${this.deviceLabel(deviceId)} reconnect: ${this.errorMessage(error)}`)
+      }
+    }
+
+    this.status.selectedOutputIds = selectedIds
+    const waitingFor = selectedIds.filter(
+      (deviceId) => !availableIds.has(deviceId) || !this.chains.has(deviceId)
+    )
+    this.status.error = errors.length > 0
+      ? errors.join(' | ')
+      : waitingFor.length > 0
+        ? `Waiting for selected output to reconnect: ${waitingFor.map((id) => this.deviceLabel(id)).join(', ')}`
+        : null
+    if (this.chains.size > 0) this.startDriftMonitoring()
+    else this.stopDriftMonitoring()
+    this.sendStatus()
+  }
+
   handleCommand(command: EngineCommand): void {
     this.commandQueue = this.commandQueue
       .then(() => this.executeCommand(command))
@@ -131,6 +199,8 @@ export class WebAudioEngine implements AudioEngine {
       this.setMasterVolume(command.volume)
     } else if (command.type === 'test-tone') {
       this.playTestTone(command.deviceId)
+    } else if (command.type === 'calibrate') {
+      await this.calibrate(command.deviceIds, command.microphoneId)
     } else if (command.type === 'apply-settings') {
       this.applySettings(command.settings)
     }
@@ -143,6 +213,23 @@ export class WebAudioEngine implements AudioEngine {
     this.masterVolume = this.clampUnit(settings.masterVolume)
     for (const [deviceId, preference] of this.deviceSettings) {
       this.delays.set(deviceId, millisecondsToSeconds(preference.delayMs))
+      const chain = this.chains.get(deviceId)
+      if (!chain) continue
+      rampParameter(
+        chain.delay.delayTime,
+        this.effectiveDelay(deviceId, preference.delayMs),
+        chain.context.currentTime
+      )
+      rampParameter(
+        chain.deviceGain.gain,
+        preference.muted ? 0 : this.clampUnit(preference.volume),
+        chain.context.currentTime
+      )
+      rampParameter(
+        chain.masterGain.gain,
+        this.masterVolume,
+        chain.context.currentTime
+      )
     }
   }
 
@@ -225,6 +312,7 @@ export class WebAudioEngine implements AudioEngine {
       if (this.status.running) {
         this.startLatencyLogging()
         this.startMetering()
+        this.startDriftMonitoring()
       }
     } catch (error) {
       const originalError = this.errorMessage(error)
@@ -254,6 +342,8 @@ export class WebAudioEngine implements AudioEngine {
 
   private async disposeAudioResources(): Promise<string[]> {
     this.stopLogging()
+    this.stopDriftMonitoring()
+    this.driftCorrections.clear()
     this.stopTestTone()
     const errors: string[] = []
     const chains = [...this.chains.entries()]
@@ -305,7 +395,7 @@ export class WebAudioEngine implements AudioEngine {
 
       sourceGain.gain.value = 1
       delay.delayTime.value =
-        this.delays.get(deviceId) ?? millisecondsToSeconds(preference?.delayMs ?? 0)
+        this.effectiveDelay(deviceId, preference?.delayMs ?? 0)
       toneGain.gain.value = 0
       deviceGain.gain.value =
         preference?.muted === true ? 0 : this.clampUnit(preference?.volume ?? 1)
@@ -348,8 +438,19 @@ export class WebAudioEngine implements AudioEngine {
     this.delays.set(deviceId, seconds)
     const chain = this.chains.get(deviceId)
     if (chain) {
-      rampParameter(chain.delay.delayTime, seconds, chain.context.currentTime)
+      rampParameter(
+        chain.delay.delayTime,
+        this.effectiveDelay(deviceId, milliseconds),
+        chain.context.currentTime
+      )
     }
+  }
+
+  private effectiveDelay(deviceId: string, defaultMilliseconds: number): number {
+    const baseSeconds =
+      this.delays.get(deviceId) ?? millisecondsToSeconds(defaultMilliseconds)
+    const adjustment = this.driftCorrections.get(deviceId) ?? 0
+    return millisecondsToSeconds(baseSeconds * 1000 + adjustment)
   }
 
   private setVolume(deviceId: string, volume: number): void {
@@ -460,6 +561,261 @@ export class WebAudioEngine implements AudioEngine {
   private deviceVolume(deviceId: string): number {
     const preference = this.deviceSettings.get(deviceId)
     return preference?.muted ? 0 : this.clampUnit(preference?.volume ?? 1)
+  }
+
+  private async calibrate(
+    deviceIds: string[],
+    microphoneId: string
+  ): Promise<void> {
+    const uniqueIds = [...new Set(deviceIds)]
+    if (!this.status.running || uniqueIds.length < 2) {
+      this.status.error = 'Start sharing and select at least two outputs to calibrate sync.'
+      this.sendStatus()
+      return
+    }
+
+    const missingIds = uniqueIds.filter((deviceId) => !this.chains.has(deviceId))
+    if (missingIds.length > 0) {
+      this.status.error = 'All selected outputs must be connected before calibration.'
+      this.sendStatus()
+      return
+    }
+
+    const recorder = new MicrophoneRecorder()
+    const arrivals: Array<{ deviceId: string; milliseconds: number }> = []
+    this.status.busy = true
+    this.status.error = null
+    this.stopTestTone()
+    this.sendStatus()
+
+    try {
+      await recorder.start(microphoneId)
+      await this.wait(150)
+
+      for (let index = 0; index < uniqueIds.length; index += 1) {
+        const deviceId = uniqueIds[index]!
+        const chain = this.chains.get(deviceId)
+        if (!chain) throw new Error(`${this.deviceLabel(deviceId)} was disconnected during calibration.`)
+
+        this.sendMessage({
+          type: 'calibration-progress',
+          current: index + 1,
+          total: uniqueIds.length,
+          deviceName: this.deviceLabel(deviceId)
+        })
+
+        for (const [otherId, otherChain] of this.chains) {
+          rampParameter(otherChain.sourceGain.gain, 0, otherChain.context.currentTime)
+          rampParameter(otherChain.toneGain.gain, 0, otherChain.context.currentTime)
+          rampParameter(
+            otherChain.deviceGain.gain,
+            otherId === deviceId ? 0.35 : 0,
+            otherChain.context.currentTime
+          )
+          rampParameter(otherChain.masterGain.gain, 1, otherChain.context.currentTime)
+        }
+
+        const chirp = createCalibrationChirp(chain.context.sampleRate)
+        const buffer = chain.context.createBuffer(
+          1,
+          chirp.length,
+          chain.context.sampleRate
+        )
+        buffer.copyToChannel(Float32Array.from(chirp), 0)
+        const source = chain.context.createBufferSource()
+        source.buffer = buffer
+        const frameMarker = recorder.currentFrame
+        const outputTimestamp = chain.context.getOutputTimestamp()
+        if (
+          typeof outputTimestamp.performanceTime !== 'number' ||
+          typeof outputTimestamp.contextTime !== 'number'
+        ) {
+          throw new Error('Output clock timestamp is unavailable for calibration.')
+        }
+        const scheduledContextTime = chain.context.currentTime + 0.15
+        const scheduledPerformanceTime =
+          outputTimestamp.performanceTime +
+          (scheduledContextTime - outputTimestamp.contextTime) * 1000
+
+        if (!Number.isFinite(scheduledPerformanceTime) || scheduledPerformanceTime <= 0) {
+          throw new Error('Output clock timestamp is unavailable for calibration.')
+        }
+
+        rampParameter(chain.toneGain.gain, 1, chain.context.currentTime)
+        source.connect(chain.toneGain)
+        source.start(scheduledContextTime)
+        await this.wait(700)
+
+        const samples = recorder.readSince(frameMarker)
+        const searchEnd = samples.length - chirp.length
+        const coarsePeak = findCorrelationPeak(
+          samples,
+          chirp,
+          0,
+          searchEnd,
+          8
+        )
+        const peak = coarsePeak
+          ? findCorrelationPeak(
+              samples,
+              chirp,
+              coarsePeak.offset - 8,
+              coarsePeak.offset + 8
+            )
+          : null
+        source.disconnect()
+
+        if (!peak || peak.score < 0.12) {
+          throw new Error(
+            `Could not detect the calibration chirp from ${this.deviceLabel(deviceId)}. Check the microphone and speaker volume, then retry.`
+          )
+        }
+
+        const arrivalPerformanceTime = recorder.frameToPerformanceTime(
+          frameMarker + peak.offset
+        )
+        arrivals.push({
+          deviceId,
+          milliseconds: arrivalPerformanceTime - scheduledPerformanceTime
+        })
+      }
+
+      const slowestArrival = Math.max(...arrivals.map((item) => item.milliseconds))
+      const delays = arrivals.map((item) => ({
+        deviceId: item.deviceId,
+        delayMs: Math.max(
+          0,
+          Math.min(1000, Math.round(slowestArrival - item.milliseconds))
+        )
+      }))
+
+      for (const item of delays) {
+        this.delays.set(item.deviceId, millisecondsToSeconds(item.delayMs))
+        this.driftCorrections.set(item.deviceId, 0)
+        const chain = this.chains.get(item.deviceId)
+        if (chain) {
+          rampParameter(
+            chain.delay.delayTime,
+            millisecondsToSeconds(item.delayMs),
+            chain.context.currentTime
+          )
+        }
+      }
+      this.sendMessage({ type: 'calibration-complete', delays })
+      this.status.error = null
+    } catch (error) {
+      this.status.error = this.errorMessage(error)
+    } finally {
+      try {
+        await recorder.stop()
+      } catch (error) {
+        this.status.error = `Microphone cleanup failed: ${this.errorMessage(error)}`
+      }
+      for (const [deviceId, chain] of this.chains) {
+        rampParameter(chain.sourceGain.gain, 1, chain.context.currentTime)
+        rampParameter(chain.toneGain.gain, 0, chain.context.currentTime)
+        rampParameter(
+          chain.deviceGain.gain,
+          this.deviceVolume(deviceId),
+          chain.context.currentTime
+        )
+        rampParameter(
+          chain.masterGain.gain,
+          this.masterVolume,
+          chain.context.currentTime
+        )
+      }
+      this.status.busy = false
+      this.sendStatus()
+      this.startDriftMonitoring()
+    }
+  }
+
+  private startDriftMonitoring(): void {
+    this.stopDriftMonitoring()
+    const entries = [...this.chains.entries()]
+    if (entries.length < 2) return
+
+    for (const [deviceId, chain] of entries) {
+      const timestamp = chain.context.getOutputTimestamp()
+      if (
+        typeof timestamp.performanceTime === 'number' &&
+        typeof timestamp.contextTime === 'number' &&
+        timestamp.performanceTime > 0
+      ) {
+        this.driftBaselines.set(
+          deviceId,
+          timestamp.performanceTime - timestamp.contextTime * 1000
+        )
+      }
+    }
+
+    const referenceId = entries[0]![0]
+    this.driftTimer = window.setInterval(() => {
+      const referenceChain = this.chains.get(referenceId)
+      const referenceBaseline = this.driftBaselines.get(referenceId)
+      if (!referenceChain || referenceBaseline === undefined) return
+
+      const referenceTimestamp = referenceChain.context.getOutputTimestamp()
+      if (
+        typeof referenceTimestamp.performanceTime !== 'number' ||
+        typeof referenceTimestamp.contextTime !== 'number'
+      ) {
+        return
+      }
+      const referenceCurrent =
+        referenceTimestamp.performanceTime - referenceTimestamp.contextTime * 1000
+      const drift: Array<{ deviceId: string; correctionMs: number }> = []
+
+      for (const [deviceId, chain] of this.chains) {
+        if (deviceId === referenceId) continue
+        const baseline = this.driftBaselines.get(deviceId)
+        if (baseline === undefined) continue
+        const timestamp = chain.context.getOutputTimestamp()
+        if (
+          typeof timestamp.performanceTime !== 'number' ||
+          typeof timestamp.contextTime !== 'number'
+        ) {
+          continue
+        }
+        const current = timestamp.performanceTime - timestamp.contextTime * 1000
+        const measured = estimateDriftCorrectionMs(
+          referenceBaseline,
+          referenceCurrent,
+          baseline,
+          current
+        )
+        const previous = this.driftCorrections.get(deviceId) ?? 0
+        const correctionMs = Math.max(
+          -50,
+          Math.min(50, previous * 0.75 + measured * 0.25)
+        )
+        this.driftCorrections.set(deviceId, correctionMs)
+        rampParameter(
+          chain.delay.delayTime,
+          this.effectiveDelay(deviceId, 0),
+          chain.context.currentTime
+        )
+        drift.push({ deviceId, correctionMs })
+      }
+
+      if (drift.length > 0) {
+        console.log('[OneTune clock drift]', drift)
+        this.sendMessage({ type: 'drift', devices: drift })
+      }
+    }, 5000)
+  }
+
+  private stopDriftMonitoring(): void {
+    if (this.driftTimer !== null) {
+      window.clearInterval(this.driftTimer)
+      this.driftTimer = null
+    }
+    this.driftBaselines.clear()
+  }
+
+  private wait(milliseconds: number): Promise<void> {
+    return new Promise((resolve) => window.setTimeout(resolve, milliseconds))
   }
 
   private startMetering(): void {
