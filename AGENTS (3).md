@@ -169,6 +169,7 @@ Known limits: Bluetooth cannot be sped up, only other devices delayed. The numbe
 - 2026-12-22: Phase 0 implementation started using this file as the sole source of truth. The visible window is medium-sized, approximately 1000 x 650 pixels. Exact dependency versions are pinned in package.json.
 - 2026-12-22: Phase 0 code and installer build completed. The app launched in development mode and the renderer returned HTTP 200.
 - 2026-12-22: User reports no errors while testing headphones and a speaker. Reported `baseLatency` was 10 ms and `outputLatency` was 41-44 ms; clock readings advanced normally during the reported sample. The user waived the 60-minute soak test. These measurements do not establish acoustic synchronization, and separately created context clocks are not directly comparable.
+- 2026-12-22: Phase 1 implementation added output-specific speaker-selection permission, serialized start/stop cleanup with visible per-output errors, device/master volume and mute, meters and waveforms, isolated test tones, hot-plug list refresh, and persisted device settings. The native application menu is hidden. Typecheck, lint, tests, installer build, and `npm run dev` startup passed. User testing of the reported restart and two-Bluetooth-output issues, plus the new MVP controls, is pending; Phase 1 remains unchecked until those results arrive.
 - (agent: add dated entries here, including spike results)
 
 ## 12. Sound features

@@ -1,11 +1,20 @@
-import { app, BrowserWindow, ipcMain, session } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, session } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { IPC } from '../shared/ipc'
+import {
+  DEFAULT_APP_SETTINGS,
+  type AppSettings,
+  type DeviceSettings
+} from '../shared/types'
+
+type SettingsData = { preferences: AppSettings }
+type SettingsStore = import('electron-store').default<SettingsData>
 
 const isDev = !app.isPackaged
 let uiWindow: BrowserWindow | null = null
 let engineWindow: BrowserWindow | null = null
+let settingsStore: SettingsStore | null = null
 
 function appPageUrl(windowName: 'ui' | 'engine'): string {
   if (isDev && process.env.ELECTRON_RENDERER_URL) {
@@ -47,19 +56,17 @@ function createEngineWindow(): void {
   })
 
   void engineWindow.loadURL(appPageUrl('engine'))
-
-  engineWindow.webContents.on('did-finish-load', () => {
-    uiWindow?.webContents.send(IPC.engineToUi, {
-      type: 'engine-ready'
-    })
-  })
 }
 
 function isOwnAppUrl(url: string): boolean {
-  return url.startsWith('file://') || url.startsWith('http://localhost:')
+  return (
+    url.startsWith('file://') ||
+    (isDev && url.startsWith('http://localhost:5173/'))
+  )
 }
 
 app.whenReady().then(() => {
+  Menu.setApplicationMenu(null)
   const appSession = session.defaultSession
 
   appSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
@@ -68,16 +75,19 @@ app.whenReady().then(() => {
         ? details.securityOrigin
         : ''
     const allowed =
-      isOwnAppUrl(requestingUrl) && permission === 'media'
+      isOwnAppUrl(requestingUrl) &&
+      (permission === 'media' || permission === 'speaker-selection')
     callback(allowed)
   })
 
   appSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
     return (
-      isOwnAppUrl(requestingOrigin) && permission === 'media'
+      isOwnAppUrl(requestingOrigin) &&
+      (permission === 'media' || permission === 'speaker-selection')
     )
   })
 
+  registerSettingsIpc()
   ipcMainOnUiCommands()
   createUiWindow()
   createEngineWindow()
@@ -95,6 +105,63 @@ function ipcMainOnUiCommands(): void {
       uiWindow.webContents.send(IPC.engineToUi, message)
     }
   })
+}
+
+function validSettings(value: unknown): value is AppSettings {
+  if (typeof value !== 'object' || value === null || !('devices' in value)) {
+    return false
+  }
+  if (
+    !Array.isArray(value.devices) ||
+    !('masterVolume' in value) ||
+    typeof value.masterVolume !== 'number' ||
+    !Number.isFinite(value.masterVolume) ||
+    value.masterVolume < 0 ||
+    value.masterVolume > 1
+  ) {
+    return false
+  }
+  return value.devices.every(
+    (device: DeviceSettings) =>
+      typeof device.deviceId === 'string' &&
+      typeof device.label === 'string' &&
+      typeof device.selected === 'boolean' &&
+      typeof device.volume === 'number' &&
+      Number.isFinite(device.volume) &&
+      device.volume >= 0 &&
+      device.volume <= 1 &&
+      typeof device.muted === 'boolean' &&
+      typeof device.delayMs === 'number' &&
+      Number.isFinite(device.delayMs) &&
+      device.delayMs >= 0 &&
+      device.delayMs <= 1000
+  )
+}
+
+function registerSettingsIpc(): void {
+  ipcMain.handle(IPC.loadSettings, async () => {
+    const store = await getSettingsStore()
+    return store.get('preferences', DEFAULT_APP_SETTINGS)
+  })
+
+  ipcMain.handle(IPC.saveSettings, async (_event, settings: unknown) => {
+    if (!validSettings(settings)) {
+      throw new TypeError('Invalid OneTune settings payload.')
+    }
+
+    const store = await getSettingsStore()
+    store.set('preferences', settings)
+  })
+}
+
+async function getSettingsStore(): Promise<SettingsStore> {
+  if (settingsStore) return settingsStore
+  const { default: Store } = await import('electron-store')
+  settingsStore = new Store<SettingsData>({
+    name: 'settings',
+    defaults: { preferences: DEFAULT_APP_SETTINGS }
+  })
+  return settingsStore
 }
 
 app.on('window-all-closed', () => {

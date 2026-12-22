@@ -1,8 +1,9 @@
 :root {
   color: #1c2329;
   background: #d9dde0;
-  font-family: Segoe UI, sans-serif;
+  font-family: "Segoe UI", sans-serif;
   font-size: 14px;
+  font-variant-numeric: tabular-nums;
 }
 
 * {
@@ -15,75 +16,367 @@ body {
   min-height: 520px;
 }
 
-main {
-  min-height: 100vh;
-  padding: 24px;
-}
-
-header,
-.section-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-h1,
-h2,
-p {
-  margin-top: 0;
-}
-
-header {
-  border-bottom: 1px solid #aeb6bb;
-  margin-bottom: 18px;
-  padding-bottom: 12px;
-}
-
-section {
-  background: #eef0f1;
-  border: 1px solid #c1c7ca;
-  margin-bottom: 12px;
-  padding: 14px;
-}
-
 button,
 input {
   font: inherit;
 }
 
 button {
-  min-width: 84px;
+  color: inherit;
+  cursor: pointer;
+}
+
+button:disabled,
+input:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+
+button:focus-visible,
+input:focus-visible,
+summary:focus-visible {
+  outline: 2px solid #2456c9;
+  outline-offset: 2px;
+}
+
+main {
+  margin: 0 auto;
+  max-width: 1440px;
+  min-height: 100vh;
+  padding: 18px 24px 24px;
+}
+
+.app-header,
+.header-controls,
+.section-heading,
+.source-strip,
+.lane-select,
+.lane-controls,
+.slider-control,
+.master-lane {
+  align-items: center;
+  display: flex;
+}
+
+.app-header,
+.section-heading,
+.source-strip,
+.master-lane {
+  justify-content: space-between;
+}
+
+.app-header {
+  border-bottom: 1px solid #aeb6bb;
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+h1 {
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+}
+
+h2 {
+  font-size: 17px;
+  font-weight: 650;
+}
+
+.eyebrow {
+  color: #5d686f;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  margin-bottom: 4px;
+}
+
+.header-controls {
+  gap: 12px;
+}
+
+.connection-state {
+  color: #626c72;
+  font-size: 12px;
+  min-width: 56px;
+  text-align: right;
+}
+
+.connection-state.is-running {
+  color: #1f7a55;
+}
+
+.primary-button,
+.quiet-button,
+.small-button {
+  border: 1px solid #aeb6bb;
+  background: #eef0f1;
+  border-radius: 2px;
+  padding: 7px 12px;
+}
+
+.primary-button {
+  background: #1c2329;
+  border-color: #1c2329;
+  color: #fff;
+  min-width: 118px;
+}
+
+.primary-button:disabled {
+  background: #59636a;
+  border-color: #59636a;
+}
+
+.source-strip {
+  background: #eef0f1;
+  border: 1px solid #c1c7ca;
+  gap: 12px;
+  margin-bottom: 12px;
+  min-height: 54px;
   padding: 8px 12px;
 }
 
-.device-row {
-  align-items: center;
-  border-top: 1px solid #cbd0d2;
+.source-strip > div {
   display: grid;
-  gap: 10px;
-  grid-template-columns: 24px minmax(180px, 1fr) minmax(280px, 420px);
-  min-height: 56px;
+  gap: 3px;
 }
 
-.device-row:first-of-type {
-  border-top: 0;
+.source-label {
+  color: #667178;
+  font-size: 11px;
 }
 
-.device-name {
+.source-strip strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.quiet-button {
+  white-space: nowrap;
+}
+
+.error-message {
+  background: #fff0ef;
+  border-left: 3px solid #c8372d;
+  color: #84251f;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+}
+
+.mixer-section {
+  background: #eef0f1;
+  border: 1px solid #c1c7ca;
+  margin-bottom: 12px;
+}
+
+.section-heading {
+  align-items: end;
+  border-bottom: 1px solid #cbd0d2;
+  gap: 16px;
+  padding: 12px 14px;
+}
+
+.section-heading h2 span {
+  color: #657078;
+  font-size: 12px;
+  font-weight: 500;
+  margin-left: 4px;
+}
+
+.section-note {
+  color: #606b72;
+  font-size: 11px;
+  text-align: right;
+}
+
+.device-lane {
+  align-items: center;
+  border-bottom: 1px solid #cbd0d2;
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(205px, 1fr) minmax(130px, 0.8fr) minmax(360px, 1.8fr);
+  min-height: 94px;
+  padding: 10px 14px;
+}
+
+.device-lane:last-child {
+  border-bottom: 0;
+}
+
+.device-lane.is-selected {
+  box-shadow: inset 3px 0 #2456c9;
+}
+
+.lane-select {
+  gap: 9px;
+  min-width: 0;
+}
+
+.lane-select input[type="checkbox"] {
+  accent-color: #2456c9;
+  height: 16px;
+  width: 16px;
+}
+
+.device-index {
+  color: #828b90;
+  font-size: 11px;
+}
+
+.device-title {
+  cursor: pointer;
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.device-title strong {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.delay-control {
-  align-items: center;
+.device-title small {
+  color: #68737a;
+  font-size: 11px;
+}
+
+.waveform-column,
+.master-waveform {
   display: grid;
-  gap: 8px;
-  grid-template-columns: 44px 1fr 56px;
+  gap: 5px;
+  min-width: 0;
+}
+
+.waveform {
+  display: block;
+  height: 31px;
+  width: 100%;
+}
+
+.meter {
+  background: #d1d6d8;
+  height: 5px;
+  overflow: hidden;
+  width: 100%;
+}
+
+.meter span {
+  background: #1f7a55;
+  display: block;
+  height: 100%;
+  transition: width 60ms linear;
+}
+
+.lane-controls {
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  justify-content: flex-end;
+}
+
+.slider-control {
+  gap: 7px;
+  min-width: 165px;
+}
+
+.slider-control span {
+  color: #59656c;
+  font-size: 11px;
+  min-width: 46px;
+}
+
+.slider-control input[type="range"] {
+  accent-color: #2456c9;
+  flex: 1;
+  min-width: 58px;
+}
+
+.slider-control output {
+  font-size: 11px;
+  min-width: 42px;
+  text-align: right;
+}
+
+.small-button {
+  font-size: 11px;
+  min-width: 48px;
+  padding: 5px 8px;
+}
+
+.small-button.is-active {
+  background: #c8372d;
+  border-color: #c8372d;
+  color: #fff;
+}
+
+.empty-state {
+  color: #59656c;
+  padding: 22px 14px;
+}
+
+.empty-state strong {
+  color: #1c2329;
+  display: block;
+  margin-bottom: 5px;
+}
+
+.master-lane {
+  background: #d0d5d8;
+  border: 1px solid #aeb6bb;
+  gap: 18px;
+  padding: 12px 14px;
+}
+
+.master-heading {
+  min-width: 150px;
+}
+
+.master-waveform {
+  flex: 1;
+}
+
+.master-volume {
+  min-width: 230px;
+}
+
+.diagnostics {
+  color: #59656c;
+  font-size: 11px;
+  margin-top: 12px;
+}
+
+.diagnostics summary {
+  cursor: pointer;
+  width: fit-content;
 }
 
 .latency-row {
   font-family: Consolas, monospace;
-  font-size: 12px;
+  font-size: 11px;
+  margin-top: 7px;
+}
+
+@media (max-width: 1050px) {
+  main {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .device-lane {
+    grid-template-columns: minmax(170px, 1fr) minmax(100px, 0.6fr);
+  }
+
+  .lane-controls {
+    grid-column: 1 / -1;
+    justify-content: stretch;
+  }
+
+  .lane-controls .slider-control {
+    flex: 1;
+  }
 }

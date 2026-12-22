@@ -1,14 +1,19 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { EngineCommand } from '../shared/ipc'
 import type {
+  AppSettings,
   AudioDevice,
+  DeviceMeter,
+  DeviceSettings,
   EngineStatus,
   LatencyRecord
 } from '../shared/types'
+import { reconcileDeviceSettings } from '../engine/deviceSettings'
 import './app.css'
 
 const initialStatus: EngineStatus = {
   running: false,
+  busy: false,
   captureId: null,
   selectedOutputIds: [],
   error: null,
@@ -17,27 +22,97 @@ const initialStatus: EngineStatus = {
   defaultOutputLooksCorrect: false
 }
 
-export function App() {
-  const [outputs, setOutputs] = useState<AudioDevice[]>([])
-  const [status, setStatus] = useState<EngineStatus>(initialStatus)
-  const [selected, setSelected] = useState<string[]>([])
-  const [delays, setDelays] = useState<Record<string, number>>({})
-  const [latencies, setLatencies] = useState<LatencyRecord[]>([])
+interface WaveSample {
+  min: number
+  max: number
+}
+
+function Waveform({ samples }: { samples: WaveSample[] }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null)
 
   useEffect(() => {
+    const canvas = canvasRef.current
+    const context = canvas?.getContext('2d')
+    if (!canvas || !context) return
+
+    const width = canvas.clientWidth
+    const height = canvas.clientHeight
+    const ratio = window.devicePixelRatio || 1
+    canvas.width = width * ratio
+    canvas.height = height * ratio
+    context.setTransform(ratio, 0, 0, ratio, 0, 0)
+    context.clearRect(0, 0, width, height)
+    context.strokeStyle = '#2456c9'
+    context.lineWidth = 1.25
+    context.beginPath()
+
+    const visibleSamples = samples.slice(-150)
+    visibleSamples.forEach((sample, index) => {
+      const x = (index / Math.max(visibleSamples.length - 1, 1)) * width
+      const top = ((1 - sample.max) / 2) * height
+      const bottom = ((1 - sample.min) / 2) * height
+      context.moveTo(x, top)
+      context.lineTo(x, bottom)
+    })
+    context.stroke()
+  }, [samples])
+
+  return <canvas className="waveform" ref={canvasRef} aria-label="Live waveform" />
+}
+
+function LevelMeter({ level, label }: { level: number; label: string }) {
+  const value = Math.min(1, Math.max(0, level))
+  return (
+    <div
+      className="meter"
+      role="meter"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(value * 100)}
+    >
+      <span style={{ width: `${value * 100}%` }} />
+    </div>
+  )
+}
+
+function defaultSettings(): AppSettings {
+  return { devices: [], masterVolume: 1 }
+}
+
+export function App() {
+  const [outputs, setOutputs] = useState<AudioDevice[]>([])
+  const outputsRef = useRef<AudioDevice[]>([])
+  const [settings, setSettings] = useState<AppSettings>(defaultSettings)
+  const [settingsLoaded, setSettingsLoaded] = useState(false)
+  const [status, setStatus] = useState<EngineStatus>(initialStatus)
+  const [meters, setMeters] = useState<Record<string, DeviceMeter>>({})
+  const [waveforms, setWaveforms] = useState<Record<string, WaveSample[]>>({})
+  const [latencies, setLatencies] = useState<LatencyRecord[]>([])
+  const [localError, setLocalError] = useState<string | null>(null)
+
+  const preferenceById = useMemo(
+    () => new Map(settings.devices.map((item) => [item.deviceId, item])),
+    [settings.devices]
+  )
+
+  useEffect(() => {
+    let active = true
     const remove = window.onetune.onEngineMessage((message) => {
-      if (
-        typeof message !== 'object' ||
-        message === null ||
-        !('type' in message)
-      ) {
+      if (typeof message !== 'object' || message === null || !('type' in message)) {
         return
       }
 
       if (message.type === 'engine-ready') {
         send({ type: 'refresh-devices' })
       } else if (message.type === 'devices' && 'outputs' in message) {
-        setOutputs(message.outputs as AudioDevice[])
+        const available = message.outputs as AudioDevice[]
+        outputsRef.current = available
+        setOutputs(available)
+        setSettings((current) => ({
+          ...current,
+          devices: reconcileDeviceSettings(available, current.devices)
+        }))
       } else if (message.type === 'status' && 'status' in message) {
         setStatus(message.status as EngineStatus)
       } else if (message.type === 'latency' && 'record' in message) {
@@ -45,113 +120,318 @@ export function App() {
           ...current.slice(-11),
           message.record as LatencyRecord
         ])
+      } else if (message.type === 'meters' && 'meters' in message) {
+        const records = message.meters as DeviceMeter[]
+        setMeters(Object.fromEntries(records.map((record) => [record.deviceId, record])))
+        setWaveforms((current) => {
+          const next = { ...current }
+          for (const record of records) {
+            next[record.deviceId] = [
+              ...(current[record.deviceId] ?? []).slice(-149),
+              { min: record.min, max: record.max }
+            ]
+          }
+          return next
+        })
+      } else if (message.type === 'error' && 'error' in message) {
+        setLocalError(String(message.error))
       }
     })
+    window.onetune.sendEngineCommand({ type: 'refresh-devices' })
 
-    return remove
+    void window.onetune
+      .loadSettings()
+      .then((loaded) => {
+        if (!active) return
+        setSettings({
+          ...loaded,
+          devices: reconcileDeviceSettings(outputsRef.current, loaded.devices)
+        })
+        setSettingsLoaded(true)
+      })
+      .catch((error: unknown) => {
+        if (!active) return
+        setLocalError(`Could not load settings: ${errorMessage(error)}`)
+        setSettingsLoaded(true)
+      })
+
+    return () => {
+      active = false
+      remove()
+    }
   }, [])
+
+  useEffect(() => {
+    if (!settingsLoaded) return
+    send({ type: 'apply-settings', settings })
+    const timer = window.setTimeout(() => {
+      void window.onetune.saveSettings(settings).catch((error: unknown) => {
+        setLocalError(`Could not save settings: ${errorMessage(error)}`)
+      })
+    }, 350)
+    return () => window.clearTimeout(timer)
+  }, [settings, settingsLoaded])
 
   function send(command: EngineCommand): void {
     window.onetune.sendEngineCommand(command)
   }
 
-  function toggleOutput(deviceId: string): void {
-    setSelected((current) =>
-      current.includes(deviceId)
-        ? current.filter((id) => id !== deviceId)
-        : [...current, deviceId]
-    )
+  function updateDevice(
+    deviceId: string,
+    updates: Partial<Omit<DeviceSettings, 'deviceId'>>
+  ): void {
+    setSettings((current) => ({
+      ...current,
+      devices: current.devices.map((device) =>
+        device.deviceId === deviceId ? { ...device, ...updates } : device
+      )
+    }))
+  }
+
+  function toggleOutput(device: AudioDevice): void {
+    setSettings((current) => {
+      const preference = current.devices.find(
+        (item) => item.deviceId === device.deviceId
+      )
+      if (preference) {
+        return {
+          ...current,
+          devices: current.devices.map((item) =>
+            item.deviceId === device.deviceId
+              ? { ...item, selected: !item.selected, label: device.label }
+              : item
+          )
+        }
+      }
+
+      return {
+        ...current,
+        devices: [
+          ...current.devices,
+          {
+            deviceId: device.deviceId,
+            label: device.label,
+            selected: true,
+            volume: 1,
+            muted: false,
+            delayMs: 0
+          }
+        ]
+      }
+    })
   }
 
   function setDelay(deviceId: string, milliseconds: number): void {
-    setDelays((current) => ({ ...current, [deviceId]: milliseconds }))
+    updateDevice(deviceId, { delayMs: milliseconds })
     send({ type: 'set-delay', deviceId, milliseconds })
   }
 
+  function setDeviceVolume(deviceId: string, volume: number): void {
+    updateDevice(deviceId, { volume })
+    send({ type: 'set-volume', deviceId, volume })
+  }
+
+  function setDeviceMute(deviceId: string, muted: boolean): void {
+    updateDevice(deviceId, { muted })
+    send({ type: 'set-mute', deviceId, muted })
+  }
+
+  const selectedIds = settings.devices
+    .filter((device) => device.selected)
+    .map((device) => device.deviceId)
+  const masterLevel = Object.values(meters).reduce(
+    (level, meter) => Math.max(level, meter.masterLevel),
+    0
+  )
+  const firstSelectedId = selectedIds[0]
+  const masterWaveform = firstSelectedId
+    ? waveforms[firstSelectedId] ?? []
+    : []
+
   return (
     <main>
-      <header>
-        <h1>OneTune</h1>
-        <button
-          type="button"
-          onClick={() =>
-            status.running
-              ? send({ type: 'stop' })
-              : send({ type: 'start', outputIds: selected })
-          }
-          disabled={!status.running && selected.length === 0}
-        >
-          {status.running ? 'Stop' : 'Start'}
-        </button>
-      </header>
-
-      <section>
-        <h2>Source</h2>
-        <p>
-          CABLE Output:{' '}
-          {status.cableOutputFound ? 'Detected' : 'Not detected'}
-        </p>
-        <p>
-          CABLE Input default:{' '}
-          {status.cableInputFound ? 'Detected' : 'Not detected'}
-        </p>
-        {status.error && <p role="alert">{status.error}</p>}
-      </section>
-
-      <section>
-        <div className="section-heading">
-          <h2>Outputs</h2>
-          <button type="button" onClick={() => send({ type: 'refresh-devices' })}>
-            Refresh
+      <header className="app-header">
+        <div>
+          <p className="eyebrow">MULTI-OUTPUT AUDIO</p>
+          <h1>OneTune</h1>
+        </div>
+        <div className="header-controls">
+          <span className={`connection-state ${status.running ? 'is-running' : ''}`}>
+            {status.busy ? 'Working' : status.running ? 'Sharing' : 'Stopped'}
+          </span>
+          <button
+            className="primary-button"
+            type="button"
+            onClick={() =>
+              status.running
+                ? send({ type: 'stop' })
+                : send({ type: 'start', outputIds: selectedIds })
+            }
+            disabled={status.busy || (!status.running && selectedIds.length === 0)}
+          >
+            {status.running ? 'Stop sharing' : 'Start sharing'}
           </button>
         </div>
+      </header>
+
+      <section className="source-strip" aria-label="Audio source status">
+        <div>
+          <span className="source-label">Capture source</span>
+          <strong>{status.cableOutputFound ? 'CABLE Output detected' : 'CABLE Output not detected'}</strong>
+        </div>
+        <div>
+          <span className="source-label">Windows default</span>
+          <strong>{status.defaultOutputLooksCorrect ? 'CABLE Input detected' : 'Check CABLE Input setup'}</strong>
+        </div>
+        <button type="button" className="quiet-button" onClick={() => send({ type: 'refresh-devices' })}>
+          Refresh devices
+        </button>
+      </section>
+
+      {(status.error || localError) && (
+        <p className="error-message" role="alert">
+          {status.error ?? localError}
+        </p>
+      )}
+
+      <section className="mixer-section">
+        <div className="section-heading">
+          <div>
+            <p className="eyebrow">OUTPUT ROUTING</p>
+            <h2>Devices <span>{outputs.length}</span></h2>
+          </div>
+          <p className="section-note">Select one or more outputs. CABLE and Bluetooth Hands-Free endpoints are hidden.</p>
+        </div>
+
         {outputs.length === 0 ? (
-          <p>No eligible playback devices found.</p>
+          <div className="empty-state">
+            <strong>No playback outputs available</strong>
+            <p>Connect an output device, then refresh the list.</p>
+          </div>
         ) : (
-          outputs.map((device) => (
-            <label className="device-row" key={device.deviceId}>
-              <input
-                type="checkbox"
-                checked={selected.includes(device.deviceId)}
-                onChange={() => toggleOutput(device.deviceId)}
-              />
-              <span className="device-name">{device.label || 'Unnamed device'}</span>
-              {selected.includes(device.deviceId) && (
-                <span className="delay-control">
-                  <span>Delay</span>
-                  <input
-                    type="range"
-                    min="0"
-                    max="1000"
-                    step="1"
-                    value={delays[device.deviceId] ?? 0}
-                    onChange={(event) =>
-                      setDelay(device.deviceId, Number(event.target.value))
-                    }
-                  />
-                  <output>{delays[device.deviceId] ?? 0} ms</output>
-                </span>
-              )}
-            </label>
-          ))
+          <div className="device-list">
+            {outputs.map((device, index) => {
+              const preference = preferenceById.get(device.deviceId)
+              const selected = preference?.selected ?? false
+              const meter = meters[device.deviceId]
+              return (
+                <article className={`device-lane ${selected ? 'is-selected' : ''}`} key={device.deviceId}>
+                  <div className="lane-select">
+                    <input
+                      type="checkbox"
+                      id={`device-${device.deviceId}`}
+                      checked={selected}
+                      onChange={() => toggleOutput(device)}
+                      aria-label={`Select ${device.label}`}
+                    />
+                    <span className="device-index">{String(index + 1).padStart(2, '0')}</span>
+                    <label className="device-title" htmlFor={`device-${device.deviceId}`}>
+                      <strong>{device.label || 'Unnamed output'}</strong>
+                      <small>{selected ? 'Selected output' : 'Not selected'}</small>
+                    </label>
+                  </div>
+
+                  <div className="waveform-column">
+                    <Waveform samples={waveforms[device.deviceId] ?? []} />
+                    <LevelMeter level={meter?.level ?? 0} label={`${device.label} level`} />
+                  </div>
+
+                  <div className="lane-controls">
+                    <label className="slider-control">
+                      <span>Volume</span>
+                      <input
+                        type="range"
+                        min="0"
+                        max="1"
+                        step="0.01"
+                        value={preference?.volume ?? 1}
+                        disabled={!selected}
+                        onChange={(event) => setDeviceVolume(device.deviceId, Number(event.target.value))}
+                      />
+                      <output>{Math.round((preference?.volume ?? 1) * 100)}%</output>
+                    </label>
+                    <button
+                      type="button"
+                      className={`small-button ${preference?.muted ? 'is-active' : ''}`}
+                      aria-pressed={preference?.muted ?? false}
+                      disabled={!selected}
+                      onClick={() => setDeviceMute(device.deviceId, !(preference?.muted ?? false))}
+                    >
+                      {preference?.muted ? 'Muted' : 'Mute'}
+                    </button>
+                    <button
+                      type="button"
+                      className="small-button"
+                      disabled={!status.running || !selected}
+                      onClick={() => send({ type: 'test-tone', deviceId: device.deviceId })}
+                    >
+                      Test
+                    </button>
+                    <label className="slider-control delay-control">
+                      <span>Delay</span>
+                      <input
+                        type="range"
+                        min="0"
+                        max="1000"
+                        step="1"
+                        value={preference?.delayMs ?? 0}
+                        disabled={!selected}
+                        onChange={(event) => setDelay(device.deviceId, Number(event.target.value))}
+                      />
+                      <output>{preference?.delayMs ?? 0} ms</output>
+                    </label>
+                  </div>
+                </article>
+              )
+            })}
+          </div>
         )}
       </section>
 
-      <section>
-        <h2>Latency log</h2>
+      <section className="master-lane">
+        <div className="master-heading">
+          <p className="eyebrow">MASTER</p>
+          <strong>All selected outputs</strong>
+        </div>
+        <div className="master-waveform">
+          <Waveform samples={masterWaveform} />
+          <LevelMeter level={masterLevel} label="Master level" />
+        </div>
+        <label className="slider-control master-volume">
+          <span>Master volume</span>
+          <input
+            type="range"
+            min="0"
+            max="1"
+            step="0.01"
+            value={settings.masterVolume}
+            onChange={(event) => {
+              const volume = Number(event.target.value)
+              setSettings((current) => ({ ...current, masterVolume: volume }))
+              send({ type: 'set-master-volume', volume })
+            }}
+          />
+          <output>{Math.round(settings.masterVolume * 100)}%</output>
+        </label>
+      </section>
+
+      <details className="diagnostics">
+        <summary>Latency diagnostics</summary>
         {latencies.length === 0 ? (
-          <p>Logs appear while sharing is running.</p>
+          <p>Measurements are logged every five seconds while sharing.</p>
         ) : (
           latencies.map((record) => (
             <p className="latency-row" key={`${record.deviceId}-${record.timestamp}`}>
-              {record.deviceId.slice(0, 12)} | base{' '}
-              {record.baseLatencySeconds?.toFixed(4) ?? 'n/a'} s | output{' '}
-              {record.outputLatencySeconds?.toFixed(4) ?? 'n/a'} s | clock{' '}
-              {record.contextCurrentTimeSeconds.toFixed(4)} s
+              {record.deviceId.slice(0, 12)} | base {record.baseLatencySeconds?.toFixed(4) ?? 'n/a'} s | output {record.outputLatencySeconds?.toFixed(4) ?? 'n/a'} s | clock {record.contextCurrentTimeSeconds.toFixed(4)} s
             </p>
           ))
         )}
-      </section>
+      </details>
     </main>
   )
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message
+  return String(error)
 }
