@@ -76,3 +76,95 @@ export interface SourceMeter {
   max: number
   level: number
 }
+
+export interface ShortcutSettings {
+  toggleEngine: string
+  toggleMuteAll: string
+  volumeUp: string
+  volumeDown: string
+}
+
+export interface DesktopSettings {
+  closeToTray: boolean
+  launchAtStartup: boolean
+  startMinimized: boolean
+  shortcutsEnabled: boolean
+  shortcuts: ShortcutSettings
+}
+
+export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
+  closeToTray: true,
+  launchAtStartup: false,
+  startMinimized: true,
+  shortcutsEnabled: true,
+  shortcuts: {
+    toggleEngine: 'CommandOrControl+Alt+E',
+    toggleMuteAll: 'CommandOrControl+Alt+M',
+    volumeUp: 'CommandOrControl+Alt+Up',
+    volumeDown: 'CommandOrControl+Alt+Down'
+  }
+}
+
+export interface DesktopState {
+  settings: DesktopSettings
+  startupSupported: boolean
+  shortcutErrors: string[]
+}
+
+export type DesktopAction =
+  | { type: 'toggle-engine' }
+  | { type: 'toggle-mute-all' }
+  | { type: 'volume-up' }
+  | { type: 'volume-down' }
+
+export type MixerBusId = 'bus-a' | 'bus-b'
+
+export interface NoiseGateSettings {
+  enabled: boolean
+  thresholdDb: number
+}
+
+export interface CompressorSettings {
+  enabled: boolean
+  thresholdDb: number
+  ratio: number
+}
+
+export interface MixerInputSettings {
+  id: string
+  deviceId: string
+  label: string
+  isPrimary: boolean
+  enabled: boolean
+  volume: number
+  muted: boolean
+  gate: NoiseGateSettings
+  compressor: CompressorSettings
+  routes: Record<MixerBusId, boolean>
+}
+
+export interface MixerSettings {
+  inputs: MixerInputSettings[]
+  outputBuses: Record<string, MixerBusId>
+  recordBus: MixerBusId
+}
+
+export const MIXER_BUS_IDS: readonly MixerBusId[] = ['bus-a', 'bus-b']
+
+export const DEFAULT_MIXER_SETTINGS: MixerSettings = {
+  inputs: [],
+  outputBuses: {},
+  recordBus: 'bus-a'
+}
+
+export interface MixerInputMeter {
+  id: string
+  level: number
+  reductionDb: number
+}
+
+export interface RecordingState {
+  recording: boolean
+  busId: MixerBusId
+  elapsedSeconds: number
+}

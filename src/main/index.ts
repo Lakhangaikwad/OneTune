@@ -1,20 +1,62 @@
-import { app, BrowserWindow, ipcMain, Menu, session } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  nativeImage,
+  session,
+  Tray
+} from 'electron'
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { IPC } from '../shared/ipc'
 import {
   DEFAULT_APP_SETTINGS,
+  DEFAULT_DESKTOP_SETTINGS,
+  DEFAULT_MIXER_SETTINGS,
   type AppSettings,
-  type DeviceSettings
+  type DesktopAction,
+  type DesktopSettings,
+  type DesktopState,
+  type DeviceSettings,
+  type EngineStatus,
+  type MixerSettings
 } from '../shared/types'
+import { normalizeMixerSettings } from '../engine/mixer'
+import {
+  findDuplicateShortcuts,
+  isValidShortcutAccelerator,
+  normalizeDesktopSettings,
+  shouldStartHidden
+} from '../shared/desktopSettings'
 
-type SettingsData = { preferences: AppSettings }
+type SettingsData = {
+  preferences: AppSettings
+  desktop: DesktopSettings
+  mixer: MixerSettings
+}
 type SettingsStore = import('electron-store').default<SettingsData>
 
 const isDev = !app.isPackaged
+const startHidden = shouldStartHidden(process.argv)
+
 let uiWindow: BrowserWindow | null = null
 let engineWindow: BrowserWindow | null = null
+let tray: Tray | null = null
 let settingsStore: SettingsStore | null = null
+let desktopSettings: DesktopSettings = DEFAULT_DESKTOP_SETTINGS
+let shortcutErrors: string[] = []
+let engineRunning = false
+let masterMuted = false
+let isQuitting = false
+let trayNoticeShown = false
+
+function appIconPath(): string {
+  return join(__dirname, '../../icons/icon.ico')
+}
 
 function appPageUrl(windowName: 'ui' | 'engine'): string {
   if (isDev && process.env.ELECTRON_RENDERER_URL) {
@@ -25,19 +67,206 @@ function appPageUrl(windowName: 'ui' | 'engine'): string {
   return pageUrl.toString()
 }
 
-function createUiWindow(): void {
+function showUiWindow(): void {
+  if (!uiWindow || uiWindow.isDestroyed()) {
+    createUiWindow(false)
+    return
+  }
+  if (uiWindow.isMinimized()) uiWindow.restore()
+  uiWindow.show()
+  uiWindow.focus()
+}
+
+function sendDesktopAction(action: DesktopAction): void {
+  if (uiWindow && !uiWindow.isDestroyed()) {
+    uiWindow.webContents.send(IPC.desktopAction, action)
+  }
+}
+
+function buildDesktopState(): DesktopState {
+  return {
+    settings: desktopSettings,
+    startupSupported: app.isPackaged,
+    shortcutErrors
+  }
+}
+
+function sendDesktopState(): void {
+  if (uiWindow && !uiWindow.isDestroyed()) {
+    uiWindow.webContents.send(IPC.desktopStateChanged, buildDesktopState())
+  }
+}
+
+function syncLoginItem(): void {
+  if (!app.isPackaged) return
+  const args = desktopSettings.startMinimized ? ['--hidden'] : []
+  app.setLoginItemSettings({
+    openAtLogin: desktopSettings.launchAtStartup,
+    path: process.execPath,
+    args
+  })
+}
+
+function readLoginItemEnabled(): boolean {
+  if (!app.isPackaged) return false
+  const args = desktopSettings.startMinimized ? ['--hidden'] : []
+  return app.getLoginItemSettings({
+    path: process.execPath,
+    args
+  }).openAtLogin
+}
+
+function registerGlobalShortcuts(): void {
+  globalShortcut.unregisterAll()
+  const errors: string[] = []
+
+  if (!desktopSettings.shortcutsEnabled) {
+    shortcutErrors = []
+    return
+  }
+
+  const duplicates = findDuplicateShortcuts(desktopSettings.shortcuts)
+  if (duplicates.length > 0) {
+    errors.push(`Duplicate shortcut(s): ${duplicates.join(', ')}`)
+  }
+
+  const duplicateSet = new Set(duplicates.map((item) => item.toLowerCase()))
+  const bindings: Array<{
+    label: string
+    accelerator: string
+    action: DesktopAction
+  }> = [
+    {
+      label: 'Start/Stop engine',
+      accelerator: desktopSettings.shortcuts.toggleEngine,
+      action: { type: 'toggle-engine' }
+    },
+    {
+      label: 'Mute/Unmute all',
+      accelerator: desktopSettings.shortcuts.toggleMuteAll,
+      action: { type: 'toggle-mute-all' }
+    },
+    {
+      label: 'Master volume up',
+      accelerator: desktopSettings.shortcuts.volumeUp,
+      action: { type: 'volume-up' }
+    },
+    {
+      label: 'Master volume down',
+      accelerator: desktopSettings.shortcuts.volumeDown,
+      action: { type: 'volume-down' }
+    }
+  ]
+
+  for (const binding of bindings) {
+    const accelerator = binding.accelerator.trim()
+    if (!accelerator) continue
+    if (duplicateSet.has(accelerator.toLowerCase())) continue
+    if (!isValidShortcutAccelerator(accelerator)) {
+      errors.push(`${binding.label}: invalid shortcut "${accelerator}".`)
+      continue
+    }
+    const registered = globalShortcut.register(accelerator, () => {
+      sendDesktopAction(binding.action)
+    })
+    if (!registered) {
+      errors.push(
+        `${binding.label}: could not register "${accelerator}" (it may be in use by another app).`
+      )
+    }
+  }
+
+  shortcutErrors = errors
+}
+
+function updateTrayMenu(): void {
+  if (!tray) return
+  tray.setToolTip(
+    `OneTune — ${engineRunning ? 'Engine running' : 'Engine stopped'}${masterMuted ? ' (Muted)' : ''}`
+  )
+  const menu = Menu.buildFromTemplate([
+    {
+      label: 'Show OneTune',
+      click: () => showUiWindow()
+    },
+    { type: 'separator' },
+    {
+      label: engineRunning ? 'Stop engine' : 'Start engine',
+      click: () => sendDesktopAction({ type: 'toggle-engine' })
+    },
+    {
+      label: masterMuted ? 'Unmute all' : 'Mute all',
+      click: () => sendDesktopAction({ type: 'toggle-mute-all' })
+    },
+    { type: 'separator' },
+    {
+      label: 'Start with Windows',
+      type: 'checkbox',
+      checked: desktopSettings.launchAtStartup,
+      enabled: app.isPackaged,
+      click: (menuItem) => {
+        void updateDesktopSettings({
+          ...desktopSettings,
+          launchAtStartup: menuItem.checked
+        })
+      }
+    },
+    { type: 'separator' },
+    {
+      label: 'Quit OneTune',
+      click: () => {
+        isQuitting = true
+        app.quit()
+      }
+    }
+  ])
+  tray.setContextMenu(menu)
+}
+
+function createTray(): void {
+  if (tray) return
+  const icon = nativeImage.createFromPath(appIconPath())
+  tray = new Tray(icon.isEmpty() ? icon : icon.resize({ width: 16, height: 16 }))
+  tray.on('click', () => showUiWindow())
+  tray.on('double-click', () => showUiWindow())
+  updateTrayMenu()
+}
+
+function createUiWindow(hidden: boolean): void {
   uiWindow = new BrowserWindow({
     width: 1000,
     height: 650,
     minWidth: 800,
     minHeight: 520,
+    show: !hidden,
     title: 'OneTune',
-    icon: join(__dirname, '../../icons/icon.ico'),
+    icon: appIconPath(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true
+    }
+  })
+
+  uiWindow.on('close', (event) => {
+    if (!isQuitting && desktopSettings.closeToTray && tray) {
+      event.preventDefault()
+      uiWindow?.hide()
+      if (!trayNoticeShown && process.platform === 'win32') {
+        trayNoticeShown = true
+        tray.displayBalloon({
+          title: 'OneTune is still running',
+          content: 'Audio routing stays active in the system tray. Right-click the icon to quit.'
+        })
+      }
+    }
+  })
+
+  uiWindow.on('closed', () => {
+    uiWindow = null
+    if (engineWindow && !engineWindow.isDestroyed()) {
+      engineWindow.close()
     }
   })
 
@@ -56,6 +285,10 @@ function createEngineWindow(): void {
     }
   })
 
+  engineWindow.on('closed', () => {
+    engineWindow = null
+  })
+
   void engineWindow.loadURL(appPageUrl('engine'))
 }
 
@@ -71,44 +304,47 @@ function isOwnAppUrl(url: string): boolean {
   }
 }
 
-app.whenReady().then(() => {
-  Menu.setApplicationMenu(null)
-  const appSession = session.defaultSession
-
-  appSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
-    const requestingUrl =
-      'securityOrigin' in details && typeof details.securityOrigin === 'string'
-        ? details.securityOrigin
-        : ''
-    const allowed =
-      isOwnAppUrl(requestingUrl) &&
-      (permission === 'media' || permission === 'speaker-selection')
-    callback(allowed)
-  })
-
-  appSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
-    return (
-      isOwnAppUrl(requestingOrigin) &&
-      (permission === 'media' || permission === 'speaker-selection')
-    )
-  })
-
-  registerSettingsIpc()
-  ipcMainOnUiCommands()
-  createUiWindow()
-  createEngineWindow()
-})
+async function updateDesktopSettings(next: unknown): Promise<DesktopState> {
+  desktopSettings = normalizeDesktopSettings(next)
+  const store = await getSettingsStore()
+  store.set('desktop', desktopSettings)
+  syncLoginItem()
+  registerGlobalShortcuts()
+  updateTrayMenu()
+  sendDesktopState()
+  return buildDesktopState()
+}
 
 function ipcMainOnUiCommands(): void {
-  ipcMain.on(IPC.uiToEngine, (event, command: unknown) => {
+  ipcMain.on(IPC.uiToEngine, (_event, command: unknown) => {
     if (engineWindow && !engineWindow.isDestroyed()) {
       engineWindow.webContents.send(IPC.uiToEngine, command)
     }
   })
 
   ipcMain.on(IPC.engineToUi, (_event, message: unknown) => {
+    if (
+      isRecord(message) &&
+      message.type === 'status' &&
+      isRecord(message.status) &&
+      typeof message.status.running === 'boolean'
+    ) {
+      const nextRunning = (message.status as unknown as EngineStatus).running
+      if (nextRunning !== engineRunning) {
+        engineRunning = nextRunning
+        updateTrayMenu()
+      }
+    }
     if (uiWindow && !uiWindow.isDestroyed()) {
       uiWindow.webContents.send(IPC.engineToUi, message)
+    }
+  })
+
+  ipcMain.on(IPC.masterMuteState, (_event, muted: unknown) => {
+    if (typeof muted !== 'boolean') return
+    if (muted !== masterMuted) {
+      masterMuted = muted
+      updateTrayMenu()
     }
   })
 }
@@ -181,6 +417,57 @@ function registerSettingsIpc(): void {
     const store = await getSettingsStore()
     store.set('preferences', settings)
   })
+
+  ipcMain.handle(IPC.loadDesktopState, async () => {
+    return buildDesktopState()
+  })
+
+  ipcMain.handle(IPC.saveDesktopSettings, async (_event, settings: unknown) => {
+    return updateDesktopSettings(settings)
+  })
+
+  ipcMain.handle(IPC.loadMixerSettings, async () => {
+    const store = await getSettingsStore()
+    return normalizeMixerSettings(store.get('mixer', DEFAULT_MIXER_SETTINGS))
+  })
+
+  ipcMain.handle(IPC.saveMixerSettings, async (_event, mixer: unknown) => {
+    const normalized = normalizeMixerSettings(mixer)
+    const store = await getSettingsStore()
+    store.set('mixer', normalized)
+  })
+
+  ipcMain.handle(
+    IPC.saveRecording,
+    async (_event, bytes: unknown, suggestedName: unknown) => {
+      let buffer: Buffer
+      if (bytes instanceof ArrayBuffer) {
+        buffer = Buffer.from(bytes)
+      } else if (ArrayBuffer.isView(bytes)) {
+        buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      } else {
+        throw new TypeError('Invalid recording audio buffer.')
+      }
+      const safeName =
+        typeof suggestedName === 'string' && suggestedName.trim()
+          ? suggestedName.trim()
+          : 'onetune-mix.webm'
+      const result = uiWindow && !uiWindow.isDestroyed()
+        ? await dialog.showSaveDialog(uiWindow, {
+            title: 'Save recording',
+            defaultPath: safeName,
+            filters: [{ name: 'WebM audio', extensions: ['webm'] }]
+          })
+        : await dialog.showSaveDialog({
+            title: 'Save recording',
+            defaultPath: safeName,
+            filters: [{ name: 'WebM audio', extensions: ['webm'] }]
+          })
+      if (result.canceled || !result.filePath) return null
+      await writeFile(result.filePath, buffer)
+      return result.filePath
+    }
+  )
 }
 
 async function getSettingsStore(): Promise<SettingsStore> {
@@ -188,15 +475,89 @@ async function getSettingsStore(): Promise<SettingsStore> {
   const { default: Store } = await import('electron-store')
   settingsStore = new Store<SettingsData>({
     name: 'settings',
-    defaults: { preferences: DEFAULT_APP_SETTINGS }
+    defaults: {
+      preferences: DEFAULT_APP_SETTINGS,
+      desktop: DEFAULT_DESKTOP_SETTINGS,
+      mixer: normalizeMixerSettings(DEFAULT_MIXER_SETTINGS)
+    }
   })
   return settingsStore
 }
+
+const hasSingleInstanceLock = app.requestSingleInstanceLock()
+
+if (!hasSingleInstanceLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    showUiWindow()
+  })
+
+  app.whenReady().then(async () => {
+    Menu.setApplicationMenu(null)
+    const appSession = session.defaultSession
+
+    appSession.setPermissionRequestHandler((_webContents, permission, callback, details) => {
+      const requestingUrl =
+        'securityOrigin' in details && typeof details.securityOrigin === 'string'
+          ? details.securityOrigin
+          : ''
+      const allowed =
+        isOwnAppUrl(requestingUrl) &&
+        (permission === 'media' || permission === 'speaker-selection')
+      callback(allowed)
+    })
+
+    appSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin) => {
+      return (
+        isOwnAppUrl(requestingOrigin) &&
+        (permission === 'media' || permission === 'speaker-selection')
+      )
+    })
+
+    const store = await getSettingsStore()
+    desktopSettings = normalizeDesktopSettings(
+      store.get('desktop', DEFAULT_DESKTOP_SETTINGS)
+    )
+    if (app.isPackaged) {
+      desktopSettings = {
+        ...desktopSettings,
+        launchAtStartup: readLoginItemEnabled()
+      }
+    }
+
+    registerSettingsIpc()
+    ipcMainOnUiCommands()
+    createTray()
+    registerGlobalShortcuts()
+    createUiWindow(startHidden && desktopSettings.startMinimized)
+    createEngineWindow()
+  })
+}
+
+app.on('before-quit', () => {
+  isQuitting = true
+  if (engineWindow && !engineWindow.isDestroyed()) {
+    engineWindow.destroy()
+    engineWindow = null
+  }
+})
+
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll()
+  if (tray) {
+    tray.destroy()
+    tray = null
+  }
+})
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
 
 app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) createUiWindow()
+  if (BrowserWindow.getAllWindows().length === 0) {
+    createUiWindow(false)
+    createEngineWindow()
+  }
 })

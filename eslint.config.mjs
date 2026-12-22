@@ -19,12 +19,13 @@ export default tseslint.config(
     }
   },
   {
-    files: ['src/engine/capture-processor.js'],
+    files: ['src/engine/capture-processor.js', 'src/engine/gate-processor.js'],
     languageOptions: {
       globals: {
         AudioWorkletProcessor: 'readonly',
         currentFrame: 'readonly',
-        registerProcessor: 'readonly'
+        registerProcessor: 'readonly',
+        sampleRate: 'readonly'
       }
     }
   }

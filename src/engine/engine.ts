@@ -1,12 +1,18 @@
 import type { EngineCommand } from '../shared/ipc'
-import type {
-  AppSettings,
-  AudioDevice,
-  DeviceMeter,
-  DeviceSettings,
-  EngineStatus,
-  LatencyRecord,
-  SourceMeter
+import {
+  DEFAULT_MIXER_SETTINGS,
+  MIXER_BUS_IDS,
+  type AppSettings,
+  type AudioDevice,
+  type DeviceMeter,
+  type DeviceSettings,
+  type EngineStatus,
+  type LatencyRecord,
+  type MixerBusId,
+  type MixerInputMeter,
+  type MixerInputSettings,
+  type MixerSettings,
+  type SourceMeter
 } from '../shared/types'
 import { createCalibrationChirp, findCorrelationPeak } from './correlation'
 import {
@@ -16,7 +22,14 @@ import {
   hasCableInput
 } from './deviceFilter'
 import { millisecondsToSeconds, rampParameter } from './delay'
+import gateProcessorUrl from './gate-processor.js?url'
 import { MicrophoneRecorder } from './microphoneRecorder'
+import {
+  createRecordingFileName,
+  normalizeMixerSettings,
+  resolveOutputBus,
+  shouldRouteInputToBus
+} from './mixer'
 import {
   EQ_BAND_FREQUENCIES,
   getBalanceGains,
@@ -25,8 +38,25 @@ import {
 } from './soundControls'
 import { estimateDriftCorrectionMs } from './sync'
 
+interface MixerInputChain {
+  id: string
+  deviceId: string
+  isPrimary: boolean
+  stream: MediaStream | null
+  source: MediaStreamAudioSourceNode
+  inputGain: GainNode
+  gateNode: AudioWorkletNode | null
+  compressor: DynamicsCompressorNode
+  compDryGain: GainNode
+  compWetGain: GainNode
+  compOutput: GainNode
+  analyser: AnalyserNode
+  busSends: Map<MixerBusId, GainNode>
+}
+
 interface AudioSinkChain {
   context: AudioContext
+  assignedBusId: MixerBusId
   source: MediaStreamAudioSourceNode
   sourceAnalyser: AnalyserNode
   sourceSilentGain: GainNode
@@ -72,6 +102,17 @@ export interface AudioEngine {
 
 export class WebAudioEngine implements AudioEngine {
   private stream: MediaStream | null = null
+  private mixerContext: AudioContext | null = null
+  private mixerSettings: MixerSettings = normalizeMixerSettings(DEFAULT_MIXER_SETTINGS)
+  private busDestinations = new Map<MixerBusId, MediaStreamAudioDestinationNode>()
+  private inputStrips = new Map<string, MixerInputChain>()
+  private primarySourceAnalyser: AnalyserNode | null = null
+  private gateWorkletLoaded = false
+  private mediaRecorder: MediaRecorder | null = null
+  private recordingChunks: Blob[] = []
+  private recordingBus: MixerBusId = 'bus-a'
+  private recordingStartedAt = 0
+  private recordingTimer: number | null = null
   private chains = new Map<string, AudioSinkChain>()
   private deviceSettings = new Map<string, DeviceSettings>()
   private testTone: RunningTestTone | null = null
@@ -156,7 +197,9 @@ export class WebAudioEngine implements AudioEngine {
     const selectedIds = previousSelection.map((deviceId) => {
       if (availableIds.has(deviceId)) return deviceId
       const oldLabel = this.deviceSettings.get(deviceId)?.label
-      const replacement = availableDevices.find((device) => device.label === oldLabel)
+      const replacement = oldLabel
+        ? availableDevices.find((device) => device.label === oldLabel)
+        : undefined
       return replacement?.deviceId ?? deviceId
     })
     const errors: string[] = []
@@ -191,7 +234,7 @@ export class WebAudioEngine implements AudioEngine {
       : waitingFor.length > 0
         ? `Waiting for selected output to reconnect: ${waitingFor.map((id) => this.deviceLabel(id)).join(', ')}`
         : null
-    if (this.chains.size > 0) this.startDriftMonitoring()
+    if (this.chains.size >= 2) this.startDriftMonitoring()
     else this.stopDriftMonitoring()
     this.sendStatus()
   }
@@ -226,36 +269,526 @@ export class WebAudioEngine implements AudioEngine {
     } else if (command.type === 'calibrate') {
       await this.calibrate(command.deviceIds, command.microphoneId)
     } else if (command.type === 'apply-settings') {
-      this.applySettings(command.settings)
+      await this.applySettings(command.settings)
+    } else if (command.type === 'apply-mixer-settings') {
+      await this.applyMixerSettings(command.mixer)
+    } else if (command.type === 'start-recording') {
+      this.startRecording(command.busId)
+    } else if (command.type === 'stop-recording') {
+      this.stopRecording()
     }
   }
 
-  private applySettings(settings: AppSettings): void {
+  private async applyMixerSettings(mixer: MixerSettings): Promise<void> {
+    this.mixerSettings = normalizeMixerSettings(mixer)
+    if (!this.status.running || !this.mixerContext || !this.stream) return
+
+    const errors = await this.syncMixerInputs()
+    this.syncOutputBuses()
+    if (errors.length > 0) {
+      this.status.error = errors.join(' | ')
+      this.sendStatus()
+    }
+  }
+
+  private async initMixerGraph(): Promise<string[]> {
+    if (!this.stream) throw new Error('Capture stream is not available.')
+    const context = new AudioContext({
+      sampleRate: 48000,
+      latencyHint: 'interactive'
+    })
+    this.mixerContext = context
+    this.busDestinations.clear()
+    this.inputStrips.clear()
+    this.gateWorkletLoaded = false
+
+    try {
+      await context.audioWorklet.addModule(gateProcessorUrl)
+      this.gateWorkletLoaded = true
+    } catch (error) {
+      console.error('[OneTune] Noise gate worklet failed to load:', error)
+    }
+
+    for (const busId of MIXER_BUS_IDS) {
+      const dest = context.createMediaStreamDestination()
+      this.busDestinations.set(busId, dest)
+    }
+
+    await context.resume()
+    return this.syncMixerInputs()
+  }
+
+  private async syncMixerInputs(): Promise<string[]> {
+    const context = this.mixerContext
+    if (!context || !this.stream) return []
+
+    const errors: string[] = []
+    const desiredInputs = new Map<string, MixerInputSettings>(
+      this.mixerSettings.inputs.map((item) => [item.id, item])
+    )
+
+    for (const [id, strip] of [...this.inputStrips]) {
+      const next = desiredInputs.get(id)
+      const needsRemoval =
+        !next || (!strip.isPrimary && (!next.enabled || next.deviceId !== strip.deviceId))
+      if (!needsRemoval) continue
+      this.disposeInputStrip(strip)
+      this.inputStrips.delete(id)
+    }
+
+    for (const input of this.mixerSettings.inputs) {
+      if (!input.isPrimary && !input.enabled) continue
+
+      const existing = this.inputStrips.get(input.id)
+      if (existing) {
+        this.applyInputStripSettings(existing, input)
+        continue
+      }
+
+      try {
+        const strip = await this.createInputStrip(context, input)
+        this.applyInputStripSettings(strip, input)
+        this.inputStrips.set(input.id, strip)
+      } catch (error) {
+        errors.push(`${input.label}: ${this.errorMessage(error)}`)
+      }
+    }
+
+    return errors
+  }
+
+  private async createInputStrip(
+    context: AudioContext,
+    input: MixerInputSettings
+  ): Promise<MixerInputChain> {
+    let ownedStream: MediaStream | null = null
+    let sourceStream: MediaStream
+
+    if (input.isPrimary) {
+      if (!this.stream) throw new Error('Primary capture stream is unavailable.')
+      sourceStream = this.stream
+    } else {
+      if (!input.deviceId) throw new Error('Input device ID is missing.')
+      ownedStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          deviceId: { exact: input.deviceId },
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          channelCount: 2,
+          sampleRate: 48000
+        },
+        video: false
+      })
+      sourceStream = ownedStream
+    }
+
+    try {
+      const source = context.createMediaStreamSource(sourceStream)
+      const inputGain = context.createGain()
+      const gateNode = this.gateWorkletLoaded
+        ? new AudioWorkletNode(context, 'onetune-gate-processor', {
+            numberOfInputs: 1,
+            numberOfOutputs: 1,
+            outputChannelCount: [2]
+          })
+        : null
+      const compressor = context.createDynamicsCompressor()
+      compressor.knee.value = 6
+      compressor.attack.value = 0.005
+      compressor.release.value = 0.15
+      const compDryGain = context.createGain()
+      const compWetGain = context.createGain()
+      const compOutput = context.createGain()
+      const analyser = context.createAnalyser()
+      analyser.fftSize = 1024
+      const busSends = new Map<MixerBusId, GainNode>()
+
+      if (input.isPrimary) {
+        const rawAnalyser = context.createAnalyser()
+        rawAnalyser.fftSize = 1024
+        const silentTap = context.createGain()
+        silentTap.gain.value = 0
+        source.connect(rawAnalyser)
+        rawAnalyser.connect(silentTap)
+        silentTap.connect(context.destination)
+        this.primarySourceAnalyser = rawAnalyser
+      }
+
+      source.connect(inputGain)
+      if (gateNode) {
+        inputGain.connect(gateNode)
+        gateNode.connect(compressor)
+        gateNode.connect(compDryGain)
+      } else {
+        inputGain.connect(compressor)
+        inputGain.connect(compDryGain)
+      }
+      compressor.connect(compWetGain)
+      compWetGain.connect(compOutput)
+      compDryGain.connect(compOutput)
+      compOutput.connect(analyser)
+
+      for (const busId of MIXER_BUS_IDS) {
+        const send = context.createGain()
+        send.gain.value = 0
+        const destination = this.busDestinations.get(busId)
+        if (destination) {
+          compOutput.connect(send)
+          send.connect(destination)
+        }
+        busSends.set(busId, send)
+      }
+
+      return {
+        id: input.id,
+        deviceId: input.deviceId,
+        isPrimary: input.isPrimary,
+        stream: ownedStream,
+        source,
+        inputGain,
+        gateNode,
+        compressor,
+        compDryGain,
+        compWetGain,
+        compOutput,
+        analyser,
+        busSends
+      }
+    } catch (error) {
+      if (ownedStream) {
+        for (const track of ownedStream.getTracks()) track.stop()
+      }
+      throw error
+    }
+  }
+
+  private applyInputStripSettings(
+    strip: MixerInputChain,
+    input: MixerInputSettings
+  ): void {
+    const context = this.mixerContext
+    if (!context) return
+    const now = context.currentTime
+    const effectiveVolume = input.enabled && !input.muted ? this.clampUnit(input.volume) : 0
+    rampParameter(strip.inputGain.gain, effectiveVolume, now)
+
+    if (strip.gateNode) {
+      const enabledParam = strip.gateNode.parameters.get('enabled')
+      const thresholdParam = strip.gateNode.parameters.get('thresholdDb')
+      if (enabledParam) enabledParam.setValueAtTime(input.gate.enabled ? 1 : 0, now)
+      if (thresholdParam) thresholdParam.setValueAtTime(input.gate.thresholdDb, now)
+    }
+
+    strip.compressor.threshold.setValueAtTime(input.compressor.thresholdDb, now)
+    strip.compressor.ratio.setValueAtTime(input.compressor.ratio, now)
+    rampParameter(strip.compWetGain.gain, input.compressor.enabled ? 1 : 0, now)
+    rampParameter(strip.compDryGain.gain, input.compressor.enabled ? 0 : 1, now)
+
+    for (const busId of MIXER_BUS_IDS) {
+      const send = strip.busSends.get(busId)
+      if (!send) continue
+      rampParameter(send.gain, shouldRouteInputToBus(input, busId) ? 1 : 0, now)
+    }
+  }
+
+  private disposeInputStrip(strip: MixerInputChain): void {
+    try {
+      strip.source.disconnect()
+      strip.inputGain.disconnect()
+      strip.gateNode?.disconnect()
+      strip.compressor.disconnect()
+      strip.compDryGain.disconnect()
+      strip.compWetGain.disconnect()
+      strip.compOutput.disconnect()
+      strip.analyser.disconnect()
+      for (const send of strip.busSends.values()) send.disconnect()
+    } catch (error) {
+      console.error('[OneTune] Failed to disconnect mixer input strip:', error)
+    }
+    if (strip.isPrimary) {
+      this.primarySourceAnalyser = null
+    }
+    if (strip.stream) {
+      for (const track of strip.stream.getTracks()) track.stop()
+    }
+  }
+
+  private syncOutputBuses(): void {
+    for (const [deviceId, chain] of this.chains) {
+      const targetBus = resolveOutputBus(this.mixerSettings, deviceId)
+      if (chain.assignedBusId === targetBus) continue
+      const destination = this.busDestinations.get(targetBus)
+      if (!destination) continue
+      try {
+        chain.source.disconnect()
+        const nextSource = chain.context.createMediaStreamSource(destination.stream)
+        nextSource.connect(chain.sourceGain)
+        nextSource.connect(chain.sourceAnalyser)
+        chain.source = nextSource
+        chain.assignedBusId = targetBus
+      } catch (error) {
+        this.status.error = `${this.deviceLabel(deviceId)} bus switch: ${this.errorMessage(error)}`
+        this.sendStatus()
+      }
+    }
+  }
+
+  private startRecording(busId: MixerBusId): void {
+    if (!this.status.running || !this.mixerContext) {
+      this.sendMessage({
+        type: 'error',
+        error: 'Start the engine before recording a bus.'
+      })
+      return
+    }
+    const destination = this.busDestinations.get(busId)
+    if (!destination) {
+      this.sendMessage({
+        type: 'error',
+        error: 'Selected recording bus is not available.'
+      })
+      return
+    }
+    if (typeof MediaRecorder === 'undefined') {
+      this.sendMessage({
+        type: 'error',
+        error: 'Audio recording is not supported in this runtime.'
+      })
+      return
+    }
+
+    this.stopRecording()
+    const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+      ? 'audio/webm;codecs=opus'
+      : MediaRecorder.isTypeSupported('audio/webm')
+        ? 'audio/webm'
+        : ''
+
+    try {
+      const recorder = mimeType
+        ? new MediaRecorder(destination.stream, { mimeType })
+        : new MediaRecorder(destination.stream)
+      this.recordingChunks = []
+      this.recordingBus = busId
+      this.recordingStartedAt = Date.now()
+      this.mediaRecorder = recorder
+
+      recorder.ondataavailable = (event: BlobEvent) => {
+        if (event.data.size > 0) this.recordingChunks.push(event.data)
+      }
+      recorder.onstop = () => {
+        const chunks = this.recordingChunks
+        this.recordingChunks = []
+        this.stopRecordingTimer()
+        const targetBus = this.recordingBus
+        if (this.mediaRecorder === recorder) this.mediaRecorder = null
+        this.sendRecordingState(false, targetBus, 0)
+        if (chunks.length === 0) return
+        const blob = new Blob(chunks, { type: mimeType || 'audio/webm' })
+        void blob
+          .arrayBuffer()
+          .then((bytes) => {
+            this.sendMessage({
+              type: 'recording-ready',
+              bytes,
+              suggestedName: createRecordingFileName(targetBus),
+              busId: targetBus
+            })
+          })
+          .catch((error: unknown) => {
+            this.sendMessage({
+              type: 'error',
+              error: `Could not finalize recording: ${this.errorMessage(error)}`
+            })
+          })
+      }
+      recorder.start(250)
+      this.sendRecordingState(true, busId, 0)
+      this.recordingTimer = window.setInterval(() => {
+        const elapsedSeconds = (Date.now() - this.recordingStartedAt) / 1000
+        this.sendRecordingState(true, this.recordingBus, elapsedSeconds)
+      }, 500)
+    } catch (error) {
+      this.mediaRecorder = null
+      this.stopRecordingTimer()
+      this.sendRecordingState(false, busId, 0)
+      this.sendMessage({
+        type: 'error',
+        error: `Could not start recording: ${this.errorMessage(error)}`
+      })
+    }
+  }
+
+  private stopRecording(): void {
+    this.stopRecordingTimer()
+    const recorder = this.mediaRecorder
+    if (!recorder) return
+    if (recorder.state !== 'inactive') {
+      try {
+        recorder.stop()
+      } catch (error) {
+        console.error('[OneTune] Failed to stop MediaRecorder:', error)
+        this.mediaRecorder = null
+        this.sendRecordingState(false, this.recordingBus, 0)
+      }
+    } else {
+      this.mediaRecorder = null
+      this.sendRecordingState(false, this.recordingBus, 0)
+    }
+  }
+
+  private stopRecordingTimer(): void {
+    if (this.recordingTimer !== null) {
+      window.clearInterval(this.recordingTimer)
+      this.recordingTimer = null
+    }
+  }
+
+  private sendRecordingState(
+    recording: boolean,
+    busId: MixerBusId,
+    elapsedSeconds: number
+  ): void {
+    this.sendMessage({
+      type: 'recording-state',
+      state: { recording, busId, elapsedSeconds }
+    })
+  }
+
+  private async applySettings(settings: AppSettings): Promise<void> {
+    const previousSettings = this.deviceSettings
+    const previousMasterVolume = this.masterVolume
+    const previousSelectedIds = new Set(this.status.selectedOutputIds)
     this.deviceSettings = new Map(
-      settings.devices.map((item) => [item.deviceId, item])
+      settings.devices.map((item) => [
+        item.deviceId,
+        { ...item, eqBands: [...item.eqBands] }
+      ])
     )
     this.masterVolume = this.clampUnit(settings.masterVolume)
+    const masterChanged = this.masterVolume !== previousMasterVolume
+
     for (const [deviceId, preference] of this.deviceSettings) {
+      const previous = previousSettings.get(deviceId)
       this.delays.set(deviceId, millisecondsToSeconds(preference.delayMs))
       const chain = this.chains.get(deviceId)
       if (!chain) continue
-      rampParameter(
-        chain.delay.delayTime,
-        this.effectiveDelay(deviceId, preference.delayMs),
-        chain.context.currentTime
-      )
-      rampParameter(
-        chain.deviceGain.gain,
-        preference.muted ? 0 : this.clampUnit(preference.volume),
-        chain.context.currentTime
-      )
-      rampParameter(
-        chain.masterGain.gain,
-        this.masterVolume,
-        chain.context.currentTime
-      )
-      this.applySoundSettings(chain, preference)
+
+      const now = chain.context.currentTime
+      if (!previous || previous.delayMs !== preference.delayMs) {
+        rampParameter(
+          chain.delay.delayTime,
+          this.effectiveDelay(deviceId, preference.delayMs),
+          now
+        )
+      }
+      if (
+        !previous ||
+        previous.muted !== preference.muted ||
+        previous.volume !== preference.volume
+      ) {
+        rampParameter(
+          chain.deviceGain.gain,
+          preference.muted ? 0 : this.clampUnit(preference.volume),
+          now
+        )
+      }
+      if (masterChanged) {
+        rampParameter(chain.masterGain.gain, this.masterVolume, now)
+      }
+      if (this.soundSettingsChanged(previous, preference)) {
+        this.applySoundSettings(chain, preference)
+      }
     }
+
+    if (!this.status.running || !this.stream) return
+
+    await this.syncSelectedChains(settings.devices, previousSelectedIds)
+  }
+
+  private soundSettingsChanged(
+    previous: DeviceSettings | undefined,
+    next: DeviceSettings
+  ): boolean {
+    if (!previous) return true
+    if (
+      previous.soundMode !== next.soundMode ||
+      previous.bassDb !== next.bassDb ||
+      previous.trebleDb !== next.trebleDb ||
+      previous.eqEnabled !== next.eqEnabled ||
+      previous.balance !== next.balance ||
+      previous.surroundX !== next.surroundX ||
+      previous.surroundY !== next.surroundY ||
+      previous.limiterEnabled !== next.limiterEnabled
+    ) {
+      return true
+    }
+    return next.eqBands.some((band, index) => band !== previous.eqBands[index])
+  }
+
+  private async syncSelectedChains(
+    devices: DeviceSettings[],
+    previousSelectedIds: Set<string>
+  ): Promise<void> {
+    const availableOutputIds = new Set(
+      filterOutputDevices(this.allDevices).map((device) => device.deviceId)
+    )
+    const desiredIds = new Set(
+      devices.filter((device) => device.selected).map((device) => device.deviceId)
+    )
+    const errors: string[] = []
+    let changed = false
+
+    for (const [deviceId, chain] of [...this.chains]) {
+      if (desiredIds.has(deviceId)) continue
+      changed = true
+      if (this.testTone?.deviceId === deviceId) {
+        this.stopTestTone()
+      }
+      this.chains.delete(deviceId)
+      this.driftBaselines.delete(deviceId)
+      this.driftCorrections.delete(deviceId)
+      try {
+        chain.source.disconnect()
+      } catch (error) {
+        errors.push(`${this.deviceLabel(deviceId)} disconnect: ${this.errorMessage(error)}`)
+      }
+      try {
+        await chain.context.close()
+      } catch (error) {
+        errors.push(`${this.deviceLabel(deviceId)} close: ${this.errorMessage(error)}`)
+      }
+    }
+
+    for (const deviceId of desiredIds) {
+      if (!availableOutputIds.has(deviceId) || this.chains.has(deviceId)) continue
+      changed = true
+      try {
+        await this.createOutputChain(deviceId)
+      } catch (error) {
+        errors.push(`${this.deviceLabel(deviceId)}: ${this.errorMessage(error)}`)
+      }
+    }
+
+    const nextSelectedIds = [...desiredIds].filter(
+      (deviceId) => availableOutputIds.has(deviceId) || previousSelectedIds.has(deviceId)
+    )
+    const selectionChanged =
+      nextSelectedIds.length !== previousSelectedIds.size ||
+      nextSelectedIds.some((deviceId) => !previousSelectedIds.has(deviceId))
+
+    if (!changed && !selectionChanged && errors.length === 0) return
+
+    this.status.selectedOutputIds = nextSelectedIds
+    if (errors.length > 0) {
+      this.status.error = errors.join(' | ')
+    } else if (changed && this.chains.size === nextSelectedIds.length) {
+      this.status.error = null
+    }
+    if (this.chains.size >= 2) this.startDriftMonitoring()
+    else this.stopDriftMonitoring()
+    this.sendStatus()
   }
 
   private async start(outputIds: string[]): Promise<void> {
@@ -313,7 +846,8 @@ export class WebAudioEngine implements AudioEngine {
         video: false
       })
 
-      const errors: string[] = []
+      const mixerErrors = await this.initMixerGraph()
+      const errors: string[] = [...mixerErrors]
       for (const deviceId of outputIds) {
         try {
           await this.createOutputChain(deviceId)
@@ -322,15 +856,17 @@ export class WebAudioEngine implements AudioEngine {
         }
       }
 
-      if (errors.length > 0) {
+      if (errors.length > 0 && this.chains.size === 0) {
         throw new Error(`Could not start every selected output. ${errors.join(' | ')}`)
       }
 
       this.status.running = this.chains.size > 0
       this.status.selectedOutputIds = [...this.chains.keys()]
-      this.status.error = this.status.running
-        ? null
-        : 'No selected outputs could be started.'
+      this.status.error = errors.length > 0
+        ? errors.join(' | ')
+        : this.status.running
+          ? null
+          : 'No selected outputs could be started.'
       this.status.busy = false
       this.sendStatus()
 
@@ -370,6 +906,7 @@ export class WebAudioEngine implements AudioEngine {
     this.stopDriftMonitoring()
     this.driftCorrections.clear()
     this.stopTestTone()
+    this.stopRecording()
     const errors: string[] = []
     const chains = [...this.chains.entries()]
     this.chains.clear()
@@ -384,6 +921,24 @@ export class WebAudioEngine implements AudioEngine {
         await chain.context.close()
       } catch (error) {
         errors.push(`${this.deviceLabel(deviceId)} close: ${this.errorMessage(error)}`)
+      }
+    }
+
+    for (const strip of this.inputStrips.values()) {
+      this.disposeInputStrip(strip)
+    }
+    this.inputStrips.clear()
+    this.busDestinations.clear()
+    this.primarySourceAnalyser = null
+    this.gateWorkletLoaded = false
+
+    const mixerContext = this.mixerContext
+    this.mixerContext = null
+    if (mixerContext && mixerContext.state !== 'closed') {
+      try {
+        await mixerContext.close()
+      } catch (error) {
+        errors.push(`Mixer close: ${this.errorMessage(error)}`)
       }
     }
 
@@ -408,7 +963,9 @@ export class WebAudioEngine implements AudioEngine {
       }
       await context.setSinkId(deviceId)
       await context.resume()
-      const source = context.createMediaStreamSource(this.stream)
+      const assignedBusId = resolveOutputBus(this.mixerSettings, deviceId)
+      const busStream = this.busDestinations.get(assignedBusId)?.stream ?? this.stream
+      const source = context.createMediaStreamSource(busStream)
       const sourceAnalyser = context.createAnalyser()
       const sourceSilentGain = context.createGain()
       const sourceGain = context.createGain()
@@ -526,6 +1083,7 @@ export class WebAudioEngine implements AudioEngine {
 
       const chain: AudioSinkChain = {
         context,
+        assignedBusId,
         source,
         sourceAnalyser,
         sourceSilentGain,
@@ -660,7 +1218,30 @@ export class WebAudioEngine implements AudioEngine {
     if (!target) {
       this.sendMessage({
         type: 'error',
-        error: 'Start audio sharing before testing an output.'
+        error: 'Start the engine and enable this output before testing it.'
+      })
+      return
+    }
+
+    const preference = this.deviceSettings.get(deviceId)
+    if (preference?.muted) {
+      this.sendMessage({
+        type: 'error',
+        error: 'Unmute this output before playing a test tone.'
+      })
+      return
+    }
+    if (this.deviceVolume(deviceId) === 0) {
+      this.sendMessage({
+        type: 'error',
+        error: 'Raise this output volume above 0% before playing a test tone.'
+      })
+      return
+    }
+    if (this.masterVolume === 0) {
+      this.sendMessage({
+        type: 'error',
+        error: 'Raise Master volume above 0% before playing a test tone.'
       })
       return
     }
@@ -687,13 +1268,14 @@ export class WebAudioEngine implements AudioEngine {
     oscillator.start()
     oscillator.stop(target.context.currentTime + 1)
     this.testTone = { oscillator, gain, deviceId }
-    oscillator.onended = () => this.finishTestTone()
+    oscillator.onended = () => this.finishTestTone(oscillator)
   }
 
   private stopTestTone(): void {
     if (!this.testTone) return
     const runningTone = this.testTone
     this.testTone = null
+    runningTone.oscillator.onended = null
     try {
       runningTone.oscillator.stop()
     } catch (error) {
@@ -704,9 +1286,9 @@ export class WebAudioEngine implements AudioEngine {
     runningTone.gain.disconnect()
   }
 
-  private finishTestTone(): void {
+  private finishTestTone(oscillator: OscillatorNode): void {
     const runningTone = this.testTone
-    if (!runningTone) return
+    if (!runningTone || runningTone.oscillator !== oscillator) return
     this.testTone = null
     runningTone.oscillator.disconnect()
     runningTone.gain.disconnect()
@@ -989,6 +1571,23 @@ export class WebAudioEngine implements AudioEngine {
     this.meterTimer = window.setInterval(() => {
       const meters: DeviceMeter[] = []
       let sourceMeter: SourceMeter | null = null
+      if (this.primarySourceAnalyser) {
+        const sourceSamples = new Float32Array(this.primarySourceAnalyser.fftSize)
+        this.primarySourceAnalyser.getFloatTimeDomainData(sourceSamples)
+        const sourceMin = sourceSamples.reduce(
+          (value, sample) => Math.min(value, sample),
+          1
+        )
+        const sourceMax = sourceSamples.reduce(
+          (value, sample) => Math.max(value, sample),
+          -1
+        )
+        sourceMeter = {
+          min: sourceMin,
+          max: sourceMax,
+          level: Math.max(Math.abs(sourceMin), Math.abs(sourceMax))
+        }
+      }
       for (const [deviceId, chain] of this.chains) {
         if (!sourceMeter) {
           const sourceSamples = new Float32Array(chain.sourceAnalyser.fftSize)
@@ -1025,7 +1624,23 @@ export class WebAudioEngine implements AudioEngine {
           masterLevel
         })
       }
-      this.sendMessage({ type: 'meters', meters, sourceMeter })
+      const mixerMeters: MixerInputMeter[] = []
+      for (const strip of this.inputStrips.values()) {
+        const samples = new Float32Array(strip.analyser.fftSize)
+        strip.analyser.getFloatTimeDomainData(samples)
+        const level = samples.reduce(
+          (peak, sample) => Math.max(peak, Math.abs(sample)),
+          0
+        )
+        mixerMeters.push({
+          id: strip.id,
+          level,
+          reductionDb: Number.isFinite(strip.compressor.reduction)
+            ? strip.compressor.reduction
+            : 0
+        })
+      }
+      this.sendMessage({ type: 'meters', meters, sourceMeter, mixerMeters })
     }, 33)
   }
 

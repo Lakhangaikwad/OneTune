@@ -102,4 +102,23 @@ describe('master tone overlay', () => {
       eqBands: Array(10).fill(0)
     })
   })
+
+  it('does not re-enable a bypassed per-output EQ curve when master EQ is enabled', () => {
+    const settings = makeSettings()
+    settings.devices[0]!.eqEnabled = false
+    settings.devices[0]!.eqBands = [6, -4, 0, 0, 0, 0, 0, 0, 0, 0]
+
+    const result = applyMasterTone(settings, {
+      ...neutralMasterTone,
+      eqEnabled: true,
+      eqPreset: 'custom',
+      eqBands: [2, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+    })
+
+    expect(result.devices[0]).toMatchObject({
+      eqEnabled: true,
+      eqPreset: 'custom',
+      eqBands: [2, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+    })
+  })
 })

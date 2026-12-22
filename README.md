@@ -6,6 +6,7 @@ OneTune is a Windows desktop audio router that sends one audio source to multipl
 
 - Route audio to multiple output devices at once.
 - Adjust master and per-device volume, mute, and balance.
+- Apply Master bass, treble, and EQ across outputs alongside each device's own tone settings.
 - Fine-tune bass, treble, equalizer, sound mode, and limiter settings.
 - View live source and output waveforms and level meters.
 - Adjust each output's delay manually or calibrate delays with a microphone.

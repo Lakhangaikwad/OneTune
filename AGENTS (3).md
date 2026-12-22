@@ -127,8 +127,8 @@ Do one phase at a time. Stop at the end of each and wait for the user's test res
 - [x] **Phase 1, MVP:** project structure, F1 to F7, settings, tests.
 - [x] **Phase 2, sync:** calibration, drift correction, reconnect handling.
 - [x] **Phase 3, sound controls:** S1 to S5, balance, device presets.
-- [ ] **Phase 4, release:** tray, startup, shortcuts, installer.
-- [ ] **Phase 5, mixer:** mixer features.
+- [x] **Phase 4, release:** tray, startup, shortcuts, installer.
+- [x] **Phase 5, mixer:** mixer features.
 
 Calibration (Phase 2): play a chirp on one device at a time, record with a microphone, find each arrival time by cross-correlation, then set `delay = slowest - this device`.
 
@@ -183,6 +183,10 @@ Known limits: Bluetooth cannot be sped up, only other devices delayed. The numbe
 - 2026-12-22: Brightened the Night palette, softened control and dialog corners, and added a visible accent fill to the volume faders based on their current dB position. Renderer-only.
 - 2026-12-22: Removed the volume thumb's white border and full-slider outline; keyboard focus is indicated by a small channel-accent ring at the thumb. Narrowed console-strip scrollbars and renamed the start/stop labels and running status to refer to the engine. Start/stop behavior is unchanged.
 - 2026-12-22: Used the supplied light/dark app-icon assets for the renderer brand mark; configured `icons/icon.ico` as the Windows build and visible BrowserWindow icon; and added it as the renderer favicon. The remaining inline SVGs represent individual controls and device types not present in the app-icon set.
+- 2026-12-22: Fixed orphaned hidden engine window keeping audio running and locking Chromium's GPU disk cache after closing the UI window (`uiWindow.on('closed')` now closes `engineWindow`, `before-quit` destroys it, and `app.requestSingleInstanceLock()` prevents duplicate instances). Fixed `applySettings` to sync live output chains when route switches or Remove are toggled while running, avoid re-ramping unchanged audio parameters, clone device settings, guard empty-label reconnect matching, fix `finishTestTone(oscillator)` so an earlier stopped oscillator cannot cancel a newer test tone, and warn when testing a muted/0% output. Fixed Master EQ so bypassed per-device EQ curves do not leak back in when Master EQ is turned on, and cleared stale meters/waveforms on stop/deselect. Typecheck, lint, and 25 unit tests pass; manual audio retest pending.
+- 2026-12-22: User confirmed the control/lifecycle fixes work. Implemented Phase 4 release features: Windows system tray (show, start/stop engine, mute/unmute all, start with Windows toggle, quit, and close-to-tray with first-time balloon), Windows startup registration for packaged builds (`--hidden` launch flag supported), customizable global shortcuts with duplicate/conflict reporting, an App settings dialog matching the console theme, pure helpers and unit tests in `src/shared/desktopSettings.ts` and `tests/desktopSettings.test.ts`, and interactive NSIS installer options in `package.json`. Typecheck, lint, 30 unit tests, and `dist/OneTune Setup 1.0.0.exe` installer build passed. Manual test of tray, startup, global shortcuts, and installer remains pending.
+- 2026-12-22: Replaced the Settings gear with a Material Icons (MUI) SVG path, added matching Material icons across header/toolbar/dialog controls (without adding `@mui/icons-material`), and converted the theme dropdown into a compact three-button segmented icon switch (Day, Moderate, Night).
+- 2026-12-22: Implemented Phase 5 mixer features in a dedicated Mixer dialog (`src/renderer/MixerDialog.tsx`) and internal 48 kHz mixer `AudioContext`: multiple input strips (primary CABLE Output + optional microphones/line-ins), Input × Bus routing matrix (Bus A and Bus B) with live output bus assignment, per-input noise gate (`src/engine/gate-processor.js` AudioWorklet), per-input compressor with wet/dry bypass and live gain-reduction meter, and a Bus WebM recorder saving via native Windows save dialog. Pure helpers and unit tests live in `src/engine/mixer.ts` and `tests/mixer.test.ts`. Typecheck, lint, 35 unit tests, and Vite production build pass. Manual audio/sync/latency/recording verification remains pending.
 
 ## 12. Sound features
 

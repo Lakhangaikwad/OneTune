@@ -37,11 +37,13 @@ export function applyMasterTone(
       trebleDb: clampDecibels(device.trebleDb + masterTone.trebleDb),
       eqEnabled: device.eqEnabled || masterTone.eqEnabled,
       eqPreset: hasMasterEqCurve ? 'custom' : device.eqPreset,
-      eqBands: device.eqBands.map((band, index) =>
-        clampDecibels(
-          band + (masterTone.eqEnabled ? masterTone.eqBands[index] ?? 0 : 0)
-        )
-      )
+      eqBands: !masterTone.eqEnabled
+        ? device.eqBands
+        : device.eqBands.map((band, index) =>
+            clampDecibels(
+              (device.eqEnabled ? band : 0) + (masterTone.eqBands[index] ?? 0)
+            )
+          )
     }))
   }
 }

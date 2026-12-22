@@ -5,26 +5,38 @@ import {
   useState,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode
 } from 'react'
 import lightAppIcon from '../../icons/icon-64.png'
 import darkAppIcon from '../../icons/icon-dark.png'
 import type { EngineCommand } from '../shared/ipc'
-import type {
-  AppSettings,
-  AudioDevice,
-  DeviceMeter,
-  DeviceSettings,
-  EqPreset,
-  EngineStatus,
-  LatencyRecord,
-  SourceMeter,
-  SoundMode
+import {
+  DEFAULT_DESKTOP_SETTINGS,
+  DEFAULT_MIXER_SETTINGS,
+  type AppSettings,
+  type AudioDevice,
+  type DesktopAction,
+  type DesktopSettings,
+  type DesktopState,
+  type DeviceMeter,
+  type DeviceSettings,
+  type EqPreset,
+  type EngineStatus,
+  type LatencyRecord,
+  type MixerInputMeter,
+  type MixerSettings,
+  type RecordingState,
+  type SourceMeter,
+  type SoundMode
 } from '../shared/types'
+import { stepMasterVolume } from '../shared/desktopSettings'
+import { normalizeMixerSettings } from '../engine/mixer'
 import {
   createDefaultDeviceSettings,
   reconcileDeviceSettings
 } from '../engine/deviceSettings'
 import { EQ_BAND_FREQUENCIES, EQ_PRESETS } from '../engine/soundControls'
+import { MixerDialog } from './MixerDialog'
 import {
   applyMasterTone,
   createDefaultMasterTone,
@@ -50,9 +62,15 @@ interface WaveSample {
 
 type UiTheme = 'day' | 'night' | 'moderate'
 
-function isUiTheme(value: string): value is UiTheme {
-  return value === 'day' || value === 'night' || value === 'moderate'
-}
+const THEME_OPTIONS: Array<{
+  value: UiTheme
+  label: string
+  icon: 'lightMode' | 'contrast' | 'darkMode'
+}> = [
+  { value: 'day', label: 'Day', icon: 'lightMode' },
+  { value: 'moderate', label: 'Moderate', icon: 'contrast' },
+  { value: 'night', label: 'Night', icon: 'darkMode' }
+]
 
 const EQ_PRESET_NAMES: EqPreset[] = [
   'flat',
@@ -239,8 +257,63 @@ function Icon({
     | 'headphones'
     | 'display'
     | 'alignment'
+    | 'settings'
+    | 'play'
+    | 'stop'
+    | 'add'
+    | 'mic'
+    | 'lightMode'
+    | 'darkMode'
+    | 'contrast'
+    | 'desktop'
+    | 'keyboard'
+    | 'speed'
+    | 'reset'
+    | 'graphicEq'
   size?: number
 }) {
+  const filledPaths: Partial<Record<typeof name, ReactNode>> = {
+    settings: (
+      <path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z" />
+    ),
+    play: <path d="M8 5v14l11-7z" />,
+    stop: <path d="M6 6h12v12H6z" />,
+    add: <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" />,
+    mic: (
+      <path d="M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z" />
+    ),
+    graphicEq: <path d="M7 18h2V6H7v12zm4 4h2V2h-2v20zm-8-8h2v-4H3v4zm12 4h2V6h-2v12zm4-8v4h2v-4h-2z" />,
+    lightMode: (
+      <path d="M6.76 4.84 4.96 3.05 3.55 4.46l1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7 1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91 1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z" />
+    ),
+    darkMode: (
+      <path d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z" />
+    ),
+    contrast: (
+      <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8v16z" />
+    ),
+    desktop: (
+      <path d="M21 2H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h7l-2 3v1h8v-1l-2-3h7c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 12H3V4h18v10z" />
+    ),
+    keyboard: (
+      <path d="M20 5H4c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm-9 3h2v2h-2V8zm0 3h2v2h-2v-2zM8 8h2v2H8V8zm0 3h2v2H8v-2zm-1 2H5v-2h2v2zm0-3H5V8h2v2zm9 7H8v-2h8v2zm0-4h-2v-2h2v2zm0-3h-2V8h2v2zm3 3h-2v-2h2v2zm0-3h-2V8h2v2z" />
+    ),
+    speed: (
+      <path d="M20.38 8.57l-1.23 1.85a8 8 0 0 1-.22 7.58H5.07A8 8 0 0 1 15.58 6.85l1.85-1.23A10 10 0 0 0 3.35 19a2 2 0 0 0 1.72 1h13.85a2 2 0 0 0 1.74-1 10 10 0 0 0-.27-10.44zm-9.79 6.84a2 2 0 0 0 2.83 0l5.66-8.49-8.49 5.66a2 2 0 0 0 0 2.83z" />
+    ),
+    reset: (
+      <path d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z" />
+    )
+  }
+
+  if (filledPaths[name]) {
+    return (
+      <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
+        {filledPaths[name]}
+      </svg>
+    )
+  }
+
   const paths = {
     source: <path d="M3 12h4l2.2-6 4.1 12 2.2-6H21" />,
     speaker: (
@@ -304,7 +377,7 @@ function Icon({
       strokeLinecap="round"
       strokeLinejoin="round"
     >
-      {paths[name]}
+      {(paths as Partial<Record<typeof name, ReactNode>>)[name]}
     </svg>
   )
 }
@@ -691,6 +764,31 @@ export function App() {
   const [masterTone, setMasterTone] = useState<MasterToneSettings>(createDefaultMasterTone)
   const [alignmentOpen, setAlignmentOpen] = useState(false)
   const alignmentDialogRef = useRef<HTMLDialogElement>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const settingsDialogRef = useRef<HTMLDialogElement>(null)
+  const [mixerOpen, setMixerOpen] = useState(false)
+  const [mixerSettings, setMixerSettings] = useState<MixerSettings>(() =>
+    normalizeMixerSettings(DEFAULT_MIXER_SETTINGS)
+  )
+  const [mixerLoaded, setMixerLoaded] = useState(false)
+  const [mixerMeters, setMixerMeters] = useState<Record<string, MixerInputMeter>>({})
+  const [recordingState, setRecordingState] = useState<RecordingState>({
+    recording: false,
+    busId: 'bus-a',
+    elapsedSeconds: 0
+  })
+  const [recordingNotice, setRecordingNotice] = useState('')
+  const [desktopState, setDesktopState] = useState<DesktopState>({
+    settings: DEFAULT_DESKTOP_SETTINGS,
+    startupSupported: false,
+    shortcutErrors: []
+  })
+  const [desktopDraft, setDesktopDraft] = useState<DesktopSettings>(
+    DEFAULT_DESKTOP_SETTINGS
+  )
+  const [desktopSaving, setDesktopSaving] = useState(false)
+  const preMuteMasterVolumeRef = useRef(1)
+  const masterMutedRef = useRef(false)
   const [microphones, setMicrophones] = useState<AudioDevice[]>([])
   const [microphoneId, setMicrophoneId] = useState('')
   const [calibrationStatus, setCalibrationStatus] = useState('')
@@ -722,6 +820,13 @@ export function App() {
   }, [alignmentOpen])
 
   useEffect(() => {
+    const dialog = settingsDialogRef.current
+    if (!dialog) return
+    if (settingsOpen && !dialog.open) dialog.showModal()
+    else if (!settingsOpen && dialog.open) dialog.close()
+  }, [settingsOpen])
+
+  useEffect(() => {
     let active = true
     const remove = window.onetune.onEngineMessage((message) => {
       if (typeof message !== 'object' || message === null || !('type' in message)) {
@@ -751,7 +856,15 @@ export function App() {
           devices: reconcileDeviceSettings(available, current.devices)
         }))
       } else if (message.type === 'status' && 'status' in message) {
-        setStatus(message.status as EngineStatus)
+        const nextStatus = message.status as EngineStatus
+        setStatus(nextStatus)
+        if (!nextStatus.running) {
+          setMeters({})
+          setMixerMeters({})
+          setWaveforms({})
+          setSourceMeter({ min: 0, max: 0, level: 0 })
+          setSourceWaveform([])
+        }
       } else if (message.type === 'latency' && 'record' in message) {
         setLatencies((current) => [
           ...current.slice(-11),
@@ -760,6 +873,10 @@ export function App() {
       } else if (message.type === 'meters' && 'meters' in message) {
         const records = message.meters as DeviceMeter[]
         setMeters(Object.fromEntries(records.map((record) => [record.deviceId, record])))
+        if ('mixerMeters' in message && Array.isArray(message.mixerMeters)) {
+          const inputRecords = message.mixerMeters as MixerInputMeter[]
+          setMixerMeters(Object.fromEntries(inputRecords.map((item) => [item.id, item])))
+        }
         const source = 'sourceMeter' in message ? message.sourceMeter : null
         if (isSourceMeter(source)) {
           setSourceMeter(source)
@@ -778,6 +895,24 @@ export function App() {
           }
           return next
         })
+      } else if (message.type === 'recording-state' && 'state' in message) {
+        setRecordingState(message.state as RecordingState)
+      } else if (
+        message.type === 'recording-ready' &&
+        'bytes' in message &&
+        'suggestedName' in message &&
+        typeof message.suggestedName === 'string'
+      ) {
+        setRecordingNotice('Choose where to save the recording…')
+        void window.onetune
+          .saveRecording(message.bytes as ArrayBuffer, message.suggestedName)
+          .then((savedPath) => {
+            setRecordingNotice(savedPath ? `Saved: ${savedPath}` : 'Save canceled.')
+          })
+          .catch((error: unknown) => {
+            setRecordingNotice('')
+            setLocalError(`Could not save recording: ${errorMessage(error)}`)
+          })
       } else if (message.type === 'error' && 'error' in message) {
         setLocalError(String(message.error))
       } else if (
@@ -829,9 +964,40 @@ export function App() {
         setSettingsLoaded(true)
       })
 
+    void window.onetune
+      .loadDesktopState()
+      .then((loaded) => {
+        if (!active) return
+        setDesktopState(loaded)
+        setDesktopDraft(loaded.settings)
+      })
+      .catch((error: unknown) => {
+        if (!active) return
+        setLocalError(`Could not load app settings: ${errorMessage(error)}`)
+      })
+
+    void window.onetune
+      .loadMixerSettings()
+      .then((loaded) => {
+        if (!active) return
+        setMixerSettings(normalizeMixerSettings(loaded))
+        setMixerLoaded(true)
+      })
+      .catch((error: unknown) => {
+        if (!active) return
+        setLocalError(`Could not load mixer settings: ${errorMessage(error)}`)
+        setMixerLoaded(true)
+      })
+
+    const removeDesktopState = window.onetune.onDesktopStateChanged((state) => {
+      setDesktopState(state)
+      setDesktopDraft(state.settings)
+    })
+
     return () => {
       active = false
       remove()
+      removeDesktopState()
     }
   }, [])
 
@@ -850,6 +1016,17 @@ export function App() {
     return () => window.clearTimeout(timer)
   }, [settings, settingsLoaded])
 
+  useEffect(() => {
+    if (!mixerLoaded) return
+    send({ type: 'apply-mixer-settings', mixer: mixerSettings })
+    const timer = window.setTimeout(() => {
+      void window.onetune.saveMixerSettings(mixerSettings).catch((error: unknown) => {
+        setLocalError(`Could not save mixer settings: ${errorMessage(error)}`)
+      })
+    }, 350)
+    return () => window.clearTimeout(timer)
+  }, [mixerLoaded, mixerSettings])
+
   function send(command: EngineCommand): void {
     window.onetune.sendEngineCommand(command)
   }
@@ -866,7 +1043,26 @@ export function App() {
     }))
   }
 
+  function clearDeviceSignal(deviceId: string): void {
+    setMeters((current) => {
+      if (!(deviceId in current)) return current
+      const next = { ...current }
+      delete next[deviceId]
+      return next
+    })
+    setWaveforms((current) => {
+      if (!(deviceId in current)) return current
+      const next = { ...current }
+      delete next[deviceId]
+      return next
+    })
+  }
+
   function toggleOutput(device: AudioDevice): void {
+    const existing = preferenceById.get(device.deviceId)
+    if (existing?.selected) {
+      clearDeviceSignal(device.deviceId)
+    }
     setSettings((current) => {
       const preference = current.devices.find(
         (item) => item.deviceId === device.deviceId
@@ -893,6 +1089,7 @@ export function App() {
   }
 
   function removeOutput(deviceId: string): void {
+    clearDeviceSignal(deviceId)
     setHiddenOutputIds((current) =>
       current.includes(deviceId) ? current : [...current, deviceId]
     )
@@ -927,6 +1124,93 @@ export function App() {
   const selectedIds = settings.devices
     .filter((device) => device.selected && availableOutputIds.has(device.deviceId))
     .map((device) => device.deviceId)
+  const latestActionContextRef = useRef({
+    status,
+    selectedIds,
+    masterVolume: settings.masterVolume
+  })
+  useEffect(() => {
+    latestActionContextRef.current = {
+      status,
+      selectedIds,
+      masterVolume: settings.masterVolume
+    }
+  }, [selectedIds, settings.masterVolume, status])
+
+  useEffect(() => {
+    return window.onetune.onDesktopAction((action: DesktopAction) => {
+      const current = latestActionContextRef.current
+      if (action.type === 'toggle-engine') {
+        if (current.status.busy) return
+        setLocalError(null)
+        if (current.status.running) {
+          send({ type: 'stop' })
+        } else if (current.selectedIds.length > 0) {
+          send({ type: 'start', outputIds: current.selectedIds })
+        } else {
+          setLocalError('Select at least one output before starting the engine.')
+        }
+      } else if (action.type === 'toggle-mute-all') {
+        if (masterMutedRef.current || current.masterVolume === 0) {
+          const restored = preMuteMasterVolumeRef.current > 0
+            ? preMuteMasterVolumeRef.current
+            : 1
+          masterMutedRef.current = false
+          window.onetune.sendMasterMuteState(false)
+          setSettings((prev) => ({ ...prev, masterVolume: restored }))
+          send({ type: 'set-master-volume', volume: restored })
+        } else {
+          preMuteMasterVolumeRef.current = current.masterVolume
+          masterMutedRef.current = true
+          window.onetune.sendMasterMuteState(true)
+          setSettings((prev) => ({ ...prev, masterVolume: 0 }))
+          send({ type: 'set-master-volume', volume: 0 })
+        }
+      } else if (action.type === 'volume-up' || action.type === 'volume-down') {
+        const delta = action.type === 'volume-up' ? 0.05 : -0.05
+        const nextVolume = stepMasterVolume(current.masterVolume, delta)
+        if (nextVolume > 0) {
+          preMuteMasterVolumeRef.current = nextVolume
+          masterMutedRef.current = false
+          window.onetune.sendMasterMuteState(false)
+        } else {
+          masterMutedRef.current = true
+          window.onetune.sendMasterMuteState(true)
+        }
+        setSettings((prev) => ({ ...prev, masterVolume: nextVolume }))
+        send({ type: 'set-master-volume', volume: nextVolume })
+      }
+    })
+  }, [])
+
+  function updateMasterVolume(volume: number): void {
+    if (volume > 0) {
+      preMuteMasterVolumeRef.current = volume
+      masterMutedRef.current = false
+      window.onetune.sendMasterMuteState(false)
+    } else {
+      masterMutedRef.current = true
+      window.onetune.sendMasterMuteState(true)
+    }
+    setSettings((current) => ({ ...current, masterVolume: volume }))
+    send({ type: 'set-master-volume', volume })
+  }
+
+  async function saveDesktopPreferences(): Promise<void> {
+    setDesktopSaving(true)
+    try {
+      const nextState = await window.onetune.saveDesktopSettings(desktopDraft)
+      setDesktopState(nextState)
+      setDesktopDraft(nextState.settings)
+      if (nextState.shortcutErrors.length === 0) {
+        setSettingsOpen(false)
+      }
+    } catch (error: unknown) {
+      setLocalError(`Could not save app settings: ${errorMessage(error)}`)
+    } finally {
+      setDesktopSaving(false)
+    }
+  }
   const visibleOutputs = outputs.filter(
     (device) => !hiddenOutputIds.includes(device.deviceId)
   )
@@ -1012,27 +1296,27 @@ export function App() {
         <VolumeFader
           label="Master volume"
           value={settings.masterVolume}
-          onChange={(volume) => {
-            setSettings((current) => ({ ...current, masterVolume: volume }))
-            send({ type: 'set-master-volume', volume })
-          }}
+          onChange={updateMasterVolume}
         />
 
-        <label className="theme-control">
+        <div className="theme-control">
           <span>Theme</span>
-          <select
-            value={theme}
-            aria-label="Color theme"
-            onChange={(event) => {
-              const nextTheme = event.target.value
-              if (isUiTheme(nextTheme)) setTheme(nextTheme)
-            }}
-          >
-            <option value="day">Day</option>
-            <option value="night">Night</option>
-            <option value="moderate">Moderate</option>
-          </select>
-        </label>
+          <div className="theme-switch" role="group" aria-label="Color theme">
+            {THEME_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                className={`theme-switch-button ${theme === option.value ? 'is-active' : ''}`}
+                aria-label={`${option.label} theme`}
+                aria-pressed={theme === option.value}
+                title={`${option.label} theme`}
+                onClick={() => setTheme(option.value)}
+              >
+                <Icon name={option.icon} size={13} />
+              </button>
+            ))}
+          </div>
+        </div>
 
         <div className="header-actions">
           <span className={`connection-state ${status.running ? 'is-running' : ''}`}>
@@ -1042,13 +1326,14 @@ export function App() {
           <button
             className="primary-button"
             type="button"
-            onClick={() =>
-              status.running
-                ? send({ type: 'stop' })
-                : send({ type: 'start', outputIds: selectedIds })
-            }
+            onClick={() => {
+              setLocalError(null)
+              if (status.running) send({ type: 'stop' })
+              else send({ type: 'start', outputIds: selectedIds })
+            }}
             disabled={status.busy || (!status.running && selectedIds.length === 0)}
           >
+            <Icon name={status.running ? 'stop' : 'play'} size={15} />
             {status.running ? 'Stop engine' : 'Start engine'}
           </button>
         </div>
@@ -1061,7 +1346,10 @@ export function App() {
           <small>{outputs.length} available{hiddenOutputs.length ? ` · ${hiddenOutputs.length} removed` : ''}</small>
         </div>
         <label className="restore-output">
-          <span>Add output</span>
+          <span className="label-with-icon">
+            <Icon name="add" size={14} />
+            Add output
+          </span>
           <select
             value=""
             disabled={hiddenOutputs.length === 0}
@@ -1081,7 +1369,10 @@ export function App() {
           </select>
         </label>
         <div className="calibration-controls">
-          <span className="calibration-label">Sync</span>
+          <span className="calibration-label label-with-icon">
+            <Icon name="mic" size={14} />
+            Sync
+          </span>
           <select
             value={microphoneId}
             disabled={status.busy || microphones.length === 0}
@@ -1115,18 +1406,41 @@ export function App() {
               })
             }
           >
+            <Icon name="graphicEq" size={14} />
             Calibrate
           </button>
           {calibrationStatus && <small role="status">{calibrationStatus}</small>}
         </div>
-        <button
-          type="button"
-          className="alignment-button"
-          onClick={() => setAlignmentOpen(true)}
-        >
-          <Icon name="alignment" />
-          Output alignment
-        </button>
+        <div className="toolbar-actions">
+          <button
+            type="button"
+            className="alignment-button"
+            onClick={() => setMixerOpen(true)}
+          >
+            <Icon name="graphicEq" size={15} />
+            Mixer
+          </button>
+          <button
+            type="button"
+            className="alignment-button"
+            onClick={() => setAlignmentOpen(true)}
+          >
+            <Icon name="alignment" />
+            Output alignment
+          </button>
+          <button
+            type="button"
+            className="alignment-button"
+            aria-label="App settings"
+            onClick={() => {
+              setDesktopDraft(desktopState.settings)
+              setSettingsOpen(true)
+            }}
+          >
+            <Icon name="settings" />
+            Settings
+          </button>
+        </div>
       </section>
 
       {(status.error || localError) && (
@@ -1167,9 +1481,10 @@ export function App() {
                   onMute={() =>
                     setDeviceMute(device.deviceId, !preference.muted)
                   }
-                  onTest={() =>
+                  onTest={() => {
+                    setLocalError(null)
                     send({ type: 'test-tone', deviceId: device.deviceId })
-                  }
+                  }}
                   onUpdate={(updates) => updateDevice(device.deviceId, updates)}
                 />
               )
@@ -1360,8 +1675,245 @@ export function App() {
         )}
       </dialog>
 
+      <dialog
+        ref={settingsDialogRef}
+        className="alignment-dialog settings-dialog"
+        aria-labelledby="settings-title"
+        onCancel={(event) => {
+          event.preventDefault()
+          setSettingsOpen(false)
+        }}
+        onClose={() => setSettingsOpen(false)}
+      >
+        <header className="alignment-dialog-header">
+          <div>
+            <p className="eyebrow">Desktop</p>
+            <h2 id="settings-title" className="label-with-icon">
+              <Icon name="settings" size={18} />
+              App settings
+            </h2>
+          </div>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Close app settings"
+            onClick={() => setSettingsOpen(false)}
+          >
+            <Icon name="remove" />
+          </button>
+        </header>
+
+        <div className="settings-section">
+          <h3 className="label-with-icon">
+            <Icon name="desktop" size={15} />
+            System tray and startup
+          </h3>
+          <label className="settings-checkbox">
+            <input
+              type="checkbox"
+              checked={desktopDraft.closeToTray}
+              onChange={(event) =>
+                setDesktopDraft((current) => ({
+                  ...current,
+                  closeToTray: event.target.checked
+                }))
+              }
+            />
+            <span>Minimize to tray when closing the window</span>
+          </label>
+          <label className="settings-checkbox">
+            <input
+              type="checkbox"
+              checked={desktopDraft.launchAtStartup}
+              disabled={!desktopState.startupSupported}
+              onChange={(event) =>
+                setDesktopDraft((current) => ({
+                  ...current,
+                  launchAtStartup: event.target.checked
+                }))
+              }
+            />
+            <span>
+              Start with Windows
+              {!desktopState.startupSupported && (
+                <small className="settings-note"> (available in the installed app)</small>
+              )}
+            </span>
+          </label>
+          <label className="settings-checkbox">
+            <input
+              type="checkbox"
+              checked={desktopDraft.startMinimized}
+              disabled={!desktopState.startupSupported || !desktopDraft.launchAtStartup}
+              onChange={(event) =>
+                setDesktopDraft((current) => ({
+                  ...current,
+                  startMinimized: event.target.checked
+                }))
+              }
+            />
+            <span>Start hidden in the tray at sign-in</span>
+          </label>
+        </div>
+
+        <div className="settings-section">
+          <h3 className="label-with-icon">
+            <Icon name="keyboard" size={15} />
+            Global shortcuts
+          </h3>
+          <label className="settings-checkbox">
+            <input
+              type="checkbox"
+              checked={desktopDraft.shortcutsEnabled}
+              onChange={(event) =>
+                setDesktopDraft((current) => ({
+                  ...current,
+                  shortcutsEnabled: event.target.checked
+                }))
+              }
+            />
+            <span>Enable global keyboard shortcuts</span>
+          </label>
+          <div className="shortcut-grid">
+            <label className="shortcut-row">
+              <span>Start or stop engine</span>
+              <input
+                type="text"
+                value={desktopDraft.shortcuts.toggleEngine}
+                disabled={!desktopDraft.shortcutsEnabled}
+                placeholder="CommandOrControl+Alt+E"
+                onChange={(event) =>
+                  setDesktopDraft((current) => ({
+                    ...current,
+                    shortcuts: {
+                      ...current.shortcuts,
+                      toggleEngine: event.target.value
+                    }
+                  }))
+                }
+              />
+            </label>
+            <label className="shortcut-row">
+              <span>Mute or unmute all</span>
+              <input
+                type="text"
+                value={desktopDraft.shortcuts.toggleMuteAll}
+                disabled={!desktopDraft.shortcutsEnabled}
+                placeholder="CommandOrControl+Alt+M"
+                onChange={(event) =>
+                  setDesktopDraft((current) => ({
+                    ...current,
+                    shortcuts: {
+                      ...current.shortcuts,
+                      toggleMuteAll: event.target.value
+                    }
+                  }))
+                }
+              />
+            </label>
+            <label className="shortcut-row">
+              <span>Master volume up</span>
+              <input
+                type="text"
+                value={desktopDraft.shortcuts.volumeUp}
+                disabled={!desktopDraft.shortcutsEnabled}
+                placeholder="CommandOrControl+Alt+Up"
+                onChange={(event) =>
+                  setDesktopDraft((current) => ({
+                    ...current,
+                    shortcuts: {
+                      ...current.shortcuts,
+                      volumeUp: event.target.value
+                    }
+                  }))
+                }
+              />
+            </label>
+            <label className="shortcut-row">
+              <span>Master volume down</span>
+              <input
+                type="text"
+                value={desktopDraft.shortcuts.volumeDown}
+                disabled={!desktopDraft.shortcutsEnabled}
+                placeholder="CommandOrControl+Alt+Down"
+                onChange={(event) =>
+                  setDesktopDraft((current) => ({
+                    ...current,
+                    shortcuts: {
+                      ...current.shortcuts,
+                      volumeDown: event.target.value
+                    }
+                  }))
+                }
+              />
+            </label>
+          </div>
+          <p className="settings-hint">
+            Leave a field blank to disable that shortcut. Use Electron format such as CommandOrControl+Alt+E.
+          </p>
+          {desktopState.shortcutErrors.length > 0 && (
+            <div className="shortcut-errors" role="alert">
+              {desktopState.shortcutErrors.map((err) => (
+                <p key={err}>{err}</p>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <footer className="settings-footer">
+          <button
+            type="button"
+            className="action-button"
+            onClick={() => setDesktopDraft(DEFAULT_DESKTOP_SETTINGS)}
+          >
+            <Icon name="reset" size={14} />
+            Reset defaults
+          </button>
+          <div className="settings-footer-actions">
+            <button
+              type="button"
+              className="action-button"
+              onClick={() => setSettingsOpen(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="primary-button"
+              disabled={desktopSaving}
+              onClick={() => void saveDesktopPreferences()}
+            >
+              {desktopSaving ? 'Saving…' : 'Save'}
+            </button>
+          </div>
+        </footer>
+      </dialog>
+
+      <MixerDialog
+        open={mixerOpen}
+        onClose={() => setMixerOpen(false)}
+        running={status.running}
+        mixer={mixerSettings}
+        onChangeMixer={setMixerSettings}
+        outputs={outputs}
+        microphones={microphones}
+        mixerMeters={mixerMeters}
+        recordingState={recordingState}
+        recordingNotice={recordingNotice}
+        onStartRecording={(busId) => {
+          setRecordingNotice('')
+          send({ type: 'start-recording', busId })
+        }}
+        onStopRecording={() => send({ type: 'stop-recording' })}
+      />
+
       <details className="diagnostics">
-        <summary>Latency diagnostics</summary>
+        <summary>
+          <span className="label-with-icon">
+            <Icon name="speed" size={14} />
+            Latency diagnostics
+          </span>
+        </summary>
         {latencies.length === 0 ? (
           <p>Measurements are logged every five seconds while the engine is running.</p>
         ) : (
